@@ -1,0 +1,15 @@
+[package]
+name = "mdl-cli"
+description = "Command line front end for the Madden Deluxe Launcher core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mdlctl"
+path = "src/main.rs"
+
+[dependencies]
+mdl-core = { path = "../mdl-core" }

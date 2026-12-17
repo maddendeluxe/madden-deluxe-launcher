@@ -1,0 +1,15 @@
+[package]
+name = "mdl-ui"
+description = "The Madden Deluxe Launcher window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mdl-launcher"
+path = "src/main.rs"
+
+[dependencies]
+mdl-core = { path = "../mdl-core" }
