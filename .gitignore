@@ -5,33 +5,28 @@
 *.pem
 *.p12
 *.pfx
+*.key
 credentials.json
 
-# Game data and user-provided content, never commit
+# Game data and anything a player supplies, never commit
 *.iso
-*.rvz
-*.gcm
-*.wbfs
-*.dol
-*.raw
-*.nsmp
-
-# Large binary trees
-/runtime/
-/vendor/dolphin/
-**/reshade-shaders/
-**/Load/Textures/
+*.bin
+*.ps2
+*.xdelta
 
 # Build output
 /target/
+/target-linux/
+/build-output/
 /dist/
-/build/
 /release/
 node_modules/
 *.exe
 *.dll
 *.dylib
 *.so
+*.AppImage
+**/*.rs.bk
 
 # Local state
 *.db
@@ -40,14 +35,3 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
-
-# Design and brand assets are the one binary class this repo carries
-!docs/design/*.png
-!assets/*.png
-
-# Rust
-/target/
-**/*.rs.bk
-
-# Signing keys from rebornctl publish keygen. Never in the repository.
-*.key

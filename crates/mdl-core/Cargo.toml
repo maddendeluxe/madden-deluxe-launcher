@@ -1,0 +1,10 @@
+[package]
+name = "mdl-core"
+description = "Platform-agnostic core for the Madden Deluxe Launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
