@@ -77,7 +77,7 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Refusal::NoRuntime { path } => format!(
-                "No PenguinScreen2 at {}. Choose it in Settings.",
+                "No PenguinScreen2 at {}. In Settings, under PenguinScreen2, download it again or press Use on a kept version.",
                 path.display()
             ),
             Refusal::NoGame { path } => format!(
@@ -461,7 +461,9 @@ fn prepare_penguinscreen2(platform: &Platform, req: &LaunchRequest) -> Result<Wr
         Err(source) => return Err(Error::Io { path: path.clone(), source }),
     };
     let bios = match &req.bios_dir {
-        Some(b) => Some(std::fs::canonicalize(b).map_err(|source| Error::Io { path: b.clone(), source })?),
+        // Plain on Windows (`C:\...`, not `\\?\C:\...`), as first run wrote
+        // it, so `[Folders] Bios` holds the path the emulator expects.
+        Some(b) => Some(crate::first_run_ps2::canonical_plain(b).map_err(|source| Error::Io { path: b.clone(), source })?),
         None => None,
     };
     if let Some(b) = &bios {
@@ -823,7 +825,7 @@ const PS2_MODS_LATER: &str = "this game's mods are not managed by the launcher y
 /// that looks completely correct in every message and matches nothing on
 /// disk, so the launcher refuses while printing the right path back:
 ///
-///   No PenguinScreen2 at "C:\\...\\pscreen2-qt.exe". Choose it in Settings.
+///   No PenguinScreen2 at "C:\\...\\pscreen2-qt.exe". In Settings, under ...
 ///
 /// That is a real refusal from a real session, and the emulator was there.
 /// The only clue was the quotes in the message, which read as punctuation.

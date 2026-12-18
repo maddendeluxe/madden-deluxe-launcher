@@ -14,7 +14,9 @@
 #   usr/bin/mdlctl          the command line
 #   usr/bin/libSDL3.so.0    SDL 3, built by installer/sdl3/build-sdl3.sh (zlib licence)
 #   usr/bin/xdelta3         xdelta3 3.1.0 built from its pinned source (GPLv2): it builds Deluxe from a stock disc
-#   usr/share/licenses/     the launcher's LICENSE, SDL's, the SDL controller database's, and xdelta3's COPYING with its exact source tarball
+#   usr/share/licenses/     the launcher's LICENSE, SDL's, the SDL controller database's, and xdelta3's COPYING with its exact source tarball;
+#                           rust-crates/THIRD-PARTY.txt (installer/third-party-licences.sh) and system/<package>/copyright
+#                           for each library taken from the build system
 #
 # How:
 # 1. Tauri's own bundler makes the AppImage (the WebKitGTK window needs its helper programs and modules laid out the
@@ -106,6 +108,17 @@ printf '%s\n' "xdelta3 3.1.0 (usr/bin/xdelta3) is a separate program the launche
     "from a stock disc. It is licensed under the GNU General Public License version 2 (COPYING)." \
     "xdelta3-3.1.0.tar.gz in this folder is the exact source it was built from ($XDELTA_URL)." \
     > "$LIC/xdelta3/README.txt"
+# The Rust crates built into the programs: their licence texts in one file.
+mkdir -p "$LIC/rust-crates"
+bash installer/third-party-licences.sh x86_64-unknown-linux-gnu "$LIC/rust-crates/THIRD-PARTY.txt"
+# The system libraries Tauri's bundler put in the AppImage (GTK, WebKitGTK and what they need): each one's Debian
+# copyright file, which holds its licence, from the package that installed it on the build system.
+while IFS= read -r lib; do
+    pkg="$(dpkg -S "*/$(basename "$lib")" 2>/dev/null | head -1 | cut -d: -f1)"
+    [ -n "$pkg" ] && [ -f "/usr/share/doc/$pkg/copyright" ] || continue
+    [ -f "$LIC/system/$pkg/copyright" ] || install -D -m 0644 "/usr/share/doc/$pkg/copyright" "$LIC/system/$pkg/copyright"
+done < <(find "$APPDIR/usr/lib" \( -type f -o -type l \) -name '*.so*' 2>/dev/null | sort)
+echo "system library licences: $(find "$LIC/system" -name copyright 2>/dev/null | wc -l) packages"
 # Nothing in the AppImage may need a library that is neither inside it nor on the build system.
 missing="$(for f in "$APPDIR"/usr/bin/mdl-launcher "$APPDIR"/usr/bin/mdlctl "$APPDIR"/usr/bin/xdelta3 "$APPDIR"/usr/bin/libSDL3.so.0; do
     LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib/x86_64-linux-gnu" ldd "$f" 2>&1 | grep "not found" | sed "s|^|$(basename "$f"):|" || true; done)"

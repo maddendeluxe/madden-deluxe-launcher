@@ -749,6 +749,9 @@ pub struct Summary {
     pub memory_cards: Option<Vec<String>>,
     /// PenguinScreen2 games: the cards that were not copied, each with why.
     pub memory_cards_not_copied: Vec<String>,
+    /// PenguinScreen2 games: cards of the same name already in the
+    /// launcher's folder, left as they were and not copied over.
+    pub memory_cards_kept: Vec<String>,
 }
 
 impl Summary {
@@ -1108,9 +1111,10 @@ impl Onboarding {
             s.bios_folder = Some(folder.clone());
         }
         match self.progress.satisfaction(Stage::MemoryCards) {
-            Some(Satisfaction::CardsCopied { copied, not_copied, .. }) => {
+            Some(Satisfaction::CardsCopied { copied, kept, not_copied, .. }) => {
                 s.memory_cards = Some(copied.clone());
                 s.memory_cards_not_copied = not_copied.clone();
+                s.memory_cards_kept = kept.clone();
             }
             Some(Satisfaction::CardsDeclined) => s.memory_cards = Some(Vec::new()),
             _ => {}

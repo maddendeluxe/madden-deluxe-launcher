@@ -328,6 +328,13 @@ pub fn cards_sentence(copy: &CardCopy, slots: &[String; 2]) -> Option<String> {
             "the launcher's memory card folder"
         ));
     }
+    if !copy.kept.is_empty() {
+        parts.push(format!(
+            "Not copied, because a card of the same name was already in the launcher's memory card folder (it was \
+             left as it was): {}.",
+            copy.kept.join(", ")
+        ));
+    }
     if !copy.not_copied.is_empty() {
         parts.push(format!("Not copied: {}.", copy.not_copied.join("; ")));
     }
@@ -700,6 +707,9 @@ mod tests {
         assert_eq!(cards_sentence(&all_used, &slots), None);
         let skipped = CardCopy { not_copied: vec!["Folder.ps2 (a folder card)".into()], ..Default::default() };
         assert!(cards_sentence(&skipped, &slots).unwrap().contains("Not copied: Folder.ps2"));
+        let kept = CardCopy { kept: vec!["M09Deluxe.ps2".into()], ..Default::default() };
+        let said = cards_sentence(&kept, &slots).unwrap();
+        assert!(said.contains("already in the launcher's memory card folder") && said.contains("M09Deluxe.ps2"), "{said}");
     }
 
     /// The readiness check names each missing key, and passes on a file with

@@ -237,6 +237,8 @@ fn main() {
             madden::m09_finish,
             madden::m09_play,
             madden::m09_set_mod,
+            madden::m09_cheats,
+            madden::m09_cheats_apply,
             madden::m09_texture_folder,
             madden::m09_texture_downloader,
             madden::m09_pick,

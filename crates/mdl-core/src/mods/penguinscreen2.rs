@@ -1050,8 +1050,9 @@ pub fn launch_pack_for_image(
 }
 
 /// The option PenguinScreen2 is to take for the exact pack folder at launch,
-/// winning over the conversion file's `textures.pack` (proposed; not built
-/// in PenguinScreen2 yet).
+/// winning over the conversion file's `textures.pack`. Passed only to a
+/// PenguinScreen2 numbered 1.0 or later ([`accepts_texture_pack_option`]);
+/// it is in PenguinScreen2's development code and not yet in a public release.
 pub const TEXTURE_PACK_OPTION: &str = "-texturepack";
 
 /// Whether the PenguinScreen2 build at `runtime` accepts
