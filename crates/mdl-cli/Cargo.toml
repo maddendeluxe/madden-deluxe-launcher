@@ -13,3 +13,4 @@ path = "src/main.rs"
 
 [dependencies]
 mdl-core = { path = "../mdl-core" }
+clap = { version = "4", features = ["derive"] }

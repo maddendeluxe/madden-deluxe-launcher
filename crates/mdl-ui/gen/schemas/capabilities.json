@@ -1,0 +1,1 @@
+{"main-events":{"identifier":"main-events","description":"Receive progress updates from the local game importer.","local":true,"windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}}

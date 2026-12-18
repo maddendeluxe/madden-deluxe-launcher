@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Madden Deluxe Launcher</title>
+  <link rel="stylesheet" href="madden.css">
+</head>
+<body>
+  <aside class="side">
+    <div class="brand"><span class="brand-game">MADDEN <b>09</b></span><span class="brand-deluxe">DELUXE</span><span class="brand-sub">LAUNCHER</span></div>
+    <nav id="nav" aria-label="Launcher">
+      <button data-page="play" type="button">Play</button>
+      <button data-page="settings" type="button">Settings</button>
+      <button data-page="mods" type="button">Mods</button>
+    </nav>
+    <div class="status" id="status">Offline play</div>
+    <div class="credits">Madden NFL 09 Deluxe by the Madden Deluxe team. Runs in PenguinScreen2.
+      <a href="#" id="site">Madden Deluxe on GitHub</a></div>
+  </aside>
+  <main>
+    <header class="toolbar"><h1 id="title">Setting up</h1><span id="step" class="muted"></span></header>
+    <div id="launcher-banner" class="row" hidden><span id="launcher-banner-text" class="note" role="status"></span><button id="launcher-banner-update" class="primary" type="button">Update the launcher</button></div>
+    <section id="setup" class="panel" hidden></section>
+    <section id="play" class="panel hero" hidden>
+      <h2>Madden NFL 09 <span class="red">Deluxe</span></h2>
+      <p id="version" class="muted"></p>
+      <button id="play-button" class="primary big" type="button">Play</button>
+      <p id="play-result" class="note" role="status"></p>
+    </section>
+    <section id="settings" class="panel" hidden>
+      <h2>Texture pack folder</h2>
+      <div class="row"><button id="textures-folder" type="button">Choose the texture pack folder</button><span id="textures-path" class="muted"></span></div>
+      <h2>Texture downloader</h2>
+      <p class="muted">The Madden Deluxe team's texture downloader installs the texture pack. The launcher fetches its newest release from GitHub, checks it against GitHub's own digest, and opens it. Today's release does not yet take the launcher's folder and version, so it opens as it always does; a later release will open already pointed at them.</p>
+      <div class="row"><button id="downloader" class="primary" type="button">Texture downloader</button><span id="downloader-note" class="note" role="status"></span></div>
+      <h2>Launcher</h2>
+      <p class="muted">The launcher can update itself from its own releases on GitHub: it downloads the new version, checks it against the release's checksums, and puts it in place. Your saves, settings and Deluxe versions are not touched.</p>
+      <div class="row"><button id="launcher-check" type="button">Check for a new launcher</button><button id="launcher-update" class="primary" type="button" hidden>Update the launcher</button><span id="launcher-note" class="note" role="status"></span></div>
+      <h2>PenguinScreen2</h2>
+      <p class="muted">The launcher can download PenguinScreen2 from its releases, check it against the release's checksums, and keep each version in its own folder. It never replaces a version you have; you choose which one plays. Choosing a program yourself still works.</p>
+      <div class="row"><button id="ps2-check" type="button">Check for a new PenguinScreen2</button><button id="ps2-install" class="primary" type="button" hidden>Download and keep it</button><span id="ps2-note" class="note" role="status"></span></div>
+      <div id="ps2-kept"></div>
+      <h2>Deluxe versions</h2>
+      <p class="muted">A new Deluxe version is built from the version you have (or your stock disc) by the team's patches, into its own file. The version you have is kept.</p>
+      <div class="row"><button id="deluxe-update" type="button">Build the newest Deluxe version</button><span id="deluxe-note" class="note" role="status"></span></div>
+      <div id="deluxe-kept"></div>
+      <h2>Folders</h2>
+      <div class="row"><button data-folder="cards" type="button">Memory cards</button><button data-folder="versions" type="button">Deluxe versions</button><button data-folder="data" type="button">Launcher data</button></div>
+      <dl id="facts"></dl>
+    </section>
+    <section id="mods-page" class="panel" hidden>
+      <h2>Texture mods</h2>
+      <p class="muted">Each mod is on or off for Madden 09 Deluxe. A change applies the next time you press Play: if the game is running, restart it.</p>
+      <div id="mods"></div>
+      <p id="mods-note" class="note"></p>
+      <h2>Mods kept from removed versions</h2>
+      <p class="muted">Removing an old Deluxe version moves its mods folder, and your own textures in its pack, aside instead of deleting them. They are listed here.</p>
+      <div id="kept-mods"></div>
+    </section>
+    <p id="note" class="note" role="status"></p>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+  <script src="ejected-slot.js"></script>
+  <script src="madden.js"></script>
+</body>
+</html>
