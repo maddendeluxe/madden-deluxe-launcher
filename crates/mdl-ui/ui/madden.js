@@ -36,9 +36,12 @@ function askYesNo(question) {
   });
 }
 
-// Right after the stock disc stage built the version: the release's roster
-// card goes into the launcher's PenguinScreen2 folder before its first boot.
-// `run` puts the core's ejected-slot question, if the install asks it.
+// Right after the memory card step: the release's roster card goes into the
+// launcher's PenguinScreen2 folder before its first boot. After the player's
+// own cards are copied, so a card of theirs with the roster card's name is
+// copied in and kept (the install then says so), and the roster card takes a
+// slot their cards leave free. `run` puts the core's ejected-slot question,
+// if the install asks it. Settings has a button to try it again.
 async function rosterCard() {
   $("note").textContent = "Installing the release's roster card…";
   const r = await run("m09_roster_card", {});
@@ -96,7 +99,7 @@ function setupScreen(s) {
       break;
     case "stock_disc":
       box.append(el("h2", {}, "Your stock disc"), p("Choose your own, unmodified Madden NFL 09 (USA) disc image. It is only read. The newest Deluxe version is downloaded as a patch and built from it into its own file; nothing you already have is overwritten. This takes a few minutes."),
-        choose("stock", "m09_stock_disc", "path", "Stock Madden NFL 09 ISO", undefined, rosterCard));
+        choose("stock", "m09_stock_disc", "path", "Stock Madden NFL 09 ISO"));
       break;
     case "bios_folder":
       box.append(el("h2", {}, "BIOS folder"), p("Choose the folder holding your own PlayStation 2 BIOS. The launcher copies the BIOS file into its own folder, so yours is only read."),
@@ -104,9 +107,9 @@ function setupScreen(s) {
       break;
     case "memory_cards": {
       box.append(el("h2", {}, "Memory cards (optional)"), p("Copy the memory cards you already have (.ps2 files) into the launcher's folder, " + s.cards_folder + ". A card already there is never replaced."));
-      box.append(choose("cards", "m09_memory_cards", "from", "Folder holding your .ps2 memory cards", s.suggested_cards[0]));
+      box.append(choose("cards", "m09_memory_cards", "from", "Folder holding your .ps2 memory cards", s.suggested_cards[0], rosterCard));
       const skip = el("button", { type: "button", id: "skip" }, "Start with new cards");
-      skip.addEventListener("click", () => run("m09_memory_cards", { from: null }, skip));
+      skip.addEventListener("click", async () => { const r = await run("m09_memory_cards", { from: null }, skip); if (r) await rosterCard(); });
       box.append(skip);
       break;
     }
@@ -196,7 +199,40 @@ function draw() {
   $("downloader").textContent = "Texture downloader" + (s.downloader ? " (" + s.downloader + ")" : "");
 }
 
-document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => { page = b.dataset.page; draw(); }));
+// A page is drawn at once from what the window holds, then read again: the
+// texture downloader runs as its own program, so a pack it installed after
+// the window last looked shows up without restarting the launcher.
+document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => { page = b.dataset.page; draw(); refresh(); }));
+
+// Cheats: the release's cheat files for this version, each with a switch.
+// The list is read from the release (downloaded once) when the player asks.
+let cheats = null;
+function drawCheats() {
+  const box = $("cheats");
+  if (!cheats) { box.replaceChildren(); return; }
+  const on = cheats.cheats.filter((c) => c.on).map((c) => c.id);
+  box.replaceChildren(...cheats.cheats.map((c) => {
+    const name = el("span", {}, c.title, c.test ? el("span", { class: "muted" }, " (test)") : "", el("br", {}), el("span", { class: "muted" }, c.about || ""));
+    if (c.yours) return el("div", { class: "mod" }, name, el("span", { class: "muted" }, "Your own file, left as it is"));
+    const sw = el("button", { type: "button", class: "switch" + (c.on ? " on" : ""), "aria-pressed": String(c.on), "data-cheat": c.id }, c.on ? "On" : "Off");
+    sw.addEventListener("click", async () => {
+      const want = c.on ? on.filter((x) => x !== c.id) : on.concat([c.id]);
+      const r = await run("m09_cheats_apply", { on: want }, sw);
+      if (r) await loadCheats(r);
+    });
+    return el("div", { class: "mod" }, name, sw);
+  }));
+  if (cheats.off_for_this_game) $("cheats-note").textContent = "Cheats are turned off for this game in PenguinScreen2's own settings, so none of these run until you turn them on there.";
+}
+// `said`: what a switch just did, kept above the reloaded list.
+async function loadCheats(said) {
+  const r = await run("m09_cheats", {}, $("cheats-load"));
+  if (!r) return;
+  cheats = r.cheats ? r : null;
+  $("cheats-note").textContent = [said, r.note].filter(Boolean).join(" ");
+  drawCheats();
+}
+$("cheats-load").addEventListener("click", () => loadCheats());
 $("play-button").addEventListener("click", async () => {
   const b = $("play-button"); $("play-result").textContent = "The game is running. Close its window to come back here.";
   const r = await run("m09_play", {}, b); $("play-result").textContent = r || "";
@@ -263,6 +299,12 @@ $("ps2-install").addEventListener("click", async () => {
 $("deluxe-update").addEventListener("click", async () => {
   const b = $("deluxe-update"); $("deluxe-note").textContent = "Building… this can take a few minutes.";
   const r = await run("m09_deluxe_update", {}, b); $("deluxe-note").textContent = r || ""; refresh();
+});
+// The roster card again, for when setup's install did not happen (a download
+// that failed, a slot question answered No).
+$("roster-card").addEventListener("click", async () => {
+  const b = $("roster-card"); $("roster-note").textContent = "Installing the release's roster card…";
+  const r = await run("m09_roster_card", {}, b); $("roster-note").textContent = typeof r === "string" ? r : "Not installed. The reason is shown below.";
 });
 async function refresh() { await run("m09_state"); }
 refresh();

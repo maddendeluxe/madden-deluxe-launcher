@@ -78,6 +78,7 @@ pub mod settings;
 pub mod supervisor;
 pub mod user_template;
 pub mod version_files;
+pub mod cheats;
 #[cfg(all(test, unix))]
 mod m1_check_tests;
 #[cfg(test)]

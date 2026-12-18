@@ -98,6 +98,40 @@ $dbLic = Join-Path $payload "licenses\SDL_GameControllerDB"
 New-Item -ItemType Directory -Force -Path $dbLic | Out-Null
 Copy-Item -LiteralPath (Join-Path $root "assets\sdl\LICENSE.txt") -Destination (Join-Path $dbLic "LICENSE.txt")
 Write-Host "SDL controller database licence: staged in licenses\SDL_GameControllerDB (zlib)"
+# The Rust crates built into the programs: their licence texts in one file.
+# A cross build brings it beside the programs (installer/third-party-licences.sh,
+# as the GitHub build runs it); a build here writes it from Cargo's registry.
+$rustLic = Join-Path $payload "licenses\rust-crates"
+New-Item -ItemType Directory -Force -Path $rustLic | Out-Null
+$given = Join-Path $bin "THIRD-PARTY-RUST.txt"
+if (Test-Path -LiteralPath $given -PathType Leaf) {
+    Copy-Item -LiteralPath $given -Destination (Join-Path $rustLic "THIRD-PARTY.txt")
+} else {
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $reg = Join-Path $cargoHome "registry\src"
+    Push-Location $root
+    $lines = cargo tree --locked -e normal -p mdl-ui -p mdl-cli --prefix none --format "{p}|{l}"
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "cargo tree failed. Nothing was built." }
+    Pop-Location
+    $crates = $lines | ForEach-Object { ($_ -replace ' \(\*\)', '') -replace ' \(proc-macro\)', '' } |
+        Where-Object { $_.Trim() -and $_ -notmatch ' \([A-Za-z]:\\|^mdl-' } | Sort-Object -Unique
+    $text = New-Object System.Text.StringBuilder
+    [void]$text.AppendLine("Third-party Rust crates built into the Madden 09 Deluxe Launcher's programs (Windows)")
+    [void]$text.AppendLine("Each section is one crate: its name, version and licence, then the licence files it ships.")
+    foreach ($c in $crates) {
+        $pkg, $licence = $c -split '\|', 2
+        $name = $pkg -replace ' v.*$', ''; $ver = $pkg -replace '^.* v', ''
+        [void]$text.AppendLine(""); [void]$text.AppendLine("=" * 80)
+        [void]$text.AppendLine("$name $ver  (licence: $licence)"); [void]$text.AppendLine("=" * 80)
+        $dir = Get-ChildItem -LiteralPath $reg -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "$name-$ver" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $files = if ($dir) { Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)' } | Sort-Object Name } else { @() }
+        if ($files) { foreach ($f in $files) { [void]$text.AppendLine("--- $($f.Name)"); [void]$text.AppendLine((Get-Content -Raw -LiteralPath $f.FullName)) } }
+        else { [void]$text.AppendLine("(this crate ships no licence file; its licence is the expression above)") }
+    }
+    Set-Content -LiteralPath (Join-Path $rustLic "THIRD-PARTY.txt") -Value $text.ToString() -Encoding UTF8
+}
+Write-Host "Rust crate licences: staged in licenses\rust-crates"
 $ownLic = Join-Path $payload "licenses\madden-deluxe-launcher"
 New-Item -ItemType Directory -Force $ownLic | Out-Null
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination (Join-Path $ownLic "LICENSE.txt")

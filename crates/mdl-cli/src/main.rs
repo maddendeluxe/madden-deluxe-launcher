@@ -1029,10 +1029,19 @@ fn versions(platform: &Platform, what: VersionsCommand) -> mdl_core::Result<std:
             // the launcher's own, by its record and the version's CRC.
             let serial = profile.game_id.to_string();
             let known = mdl_core::game_profile::known_versions(&data, profile)?;
+            let crc_of = |version: &str| known.iter().find(|k| k.version.as_deref() == Some(version)).and_then(|k| k.crc.clone());
+            let pruned: Vec<String> = plan.versions.iter().map(|v| v.version.clone()).collect();
+            let kept: Vec<(String, Option<String>)> =
+                list.iter().filter(|v| !pruned.contains(&v.version)).map(|v| (v.version.clone(), crc_of(&v.version))).collect();
             let mut cheats: Vec<(PathBuf, String)> = Vec::new();
             for v in &plan.versions {
-                let crc = known.iter().find(|k| k.version.as_deref() == Some(v.version.as_str())).and_then(|k| k.crc.clone());
-                let Some(crc) = crc else { continue };
+                let Some(crc) = crc_of(&v.version) else { continue };
+                // Two versions can share a CRC (0.6 and 0.6.1): the cheat
+                // files are the kept one's too, and stay.
+                if let Some(other) = shares_crc(&kept, &crc) {
+                    println!("{}: its cheat files stay, because {other} is kept and uses the same game code.", v.version);
+                    continue;
+                }
                 let removal = mdl_core::version_files::plan_removal(&emulator_data, &serial, &crc)?;
                 for line in removal.preview(&v.version) {
                     println!("{line}");
@@ -1747,8 +1756,21 @@ fn onboarding(platform: &Platform) -> mdl_core::Result<std::process::ExitCode> {
     Ok(if problem { PROBLEM } else { OK })
 }
 
+/// The first kept version whose CRC is `crc`, if any.
+fn shares_crc<'a>(kept: &'a [(String, Option<String>)], crc: &str) -> Option<&'a str> {
+    kept.iter().find(|(_, c)| c.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(crc))).map(|(v, _)| v.as_str())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pruned_versions_cheats_stay_while_a_kept_version_has_its_crc() {
+        let kept = vec![("0.6.1".to_string(), Some("3293EB6A".to_string())), ("0.5".to_string(), None)];
+        assert_eq!(super::shares_crc(&kept, "3293eb6a"), Some("0.6.1"));
+        assert_eq!(super::shares_crc(&kept, "0647B0F8"), None);
+        assert_eq!(super::shares_crc(&[], "3293EB6A"), None);
+    }
+
     use super::*;
     use clap::CommandFactory;
 

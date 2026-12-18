@@ -174,6 +174,10 @@ fn state(p: &Platform) -> Result<StateView, String> {
     let settings = load_settings(p)?;
     let (version, image) = playing(p, &sum, &settings)?;
     let (mods, mods_note) = mod_switches(p, &settings, version.as_deref());
+    let mods_note = match (old_downloader_note(&texture_serial_dirs(p, &settings)), mods_note) {
+        (Some(old), Some(note)) => Some(format!("{old} {note}")),
+        (old, note) => old.or(note),
+    };
     let data = p.paths.data_root().map_err(s)?;
     let managed = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?;
     let deluxe_kept = mdl_core::kept_versions::kept_discs(&data, PROFILE)
@@ -197,7 +201,7 @@ fn state(p: &Platform) -> Result<StateView, String> {
         cards_note: first_run_ps2::cards_sentence(
             &first_run_ps2::CardCopy {
                 copied: sum.memory_cards.clone().unwrap_or_default(),
-                kept: Vec::new(),
+                kept: sum.memory_cards_kept.clone(),
                 not_copied: sum.memory_cards_not_copied.clone(),
             },
             &first_run_ps2::slot_cards(&managed),
@@ -255,6 +259,193 @@ fn mod_switches_in(emulator_data: &Path, settings: &mdl_core::settings::Settings
             None,
         ),
         Err(e) => (Vec::new(), Some(e.to_string())),
+    }
+}
+
+/// The `textures/<serial>/` folders a texture downloader may have installed
+/// into: the launcher's own PenguinScreen2 textures folder and the texture
+/// folder the settings name.
+fn texture_serial_dirs(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(managed) = mdl_core::session::managed_penguinscreen2_dir(p) {
+        dirs.push(managed.join("PenguinScreen2").join("textures").join(PROFILE.game_id));
+    }
+    if let Some(installed) = &settings.texture_install_dir {
+        dirs.push(installed.join(PROFILE.game_id));
+    }
+    dirs
+}
+
+/// The folder the texture downloader keeps a player's own textures in; its
+/// sync never touches it, and neither does any sentence here.
+const USER_CUSTOMS: &str = "user-customs";
+
+/// What the texture downloader before v2.0.7 left in `serial_dir`
+/// (`textures/<serial>/`): `09JSGME.exe` directly there and the pack's files
+/// loose in `replacements/`, not in a `<base>--v<version>` folder.
+/// PenguinScreen2 loads only such a folder, so it never loads these. Only reads.
+struct OldLayout {
+    /// The loose entries in `replacements/`, by name, sorted; never a pack
+    /// folder, a hidden or set-aside name, or `user-customs`.
+    loose: Vec<String>,
+    /// Whether `replacements/user-customs` is there.
+    user_customs: bool,
+    /// The pack folders in `replacements/` (a later downloader's), sorted.
+    packs: Vec<String>,
+    /// The entries directly in `serial_dir` that a pack's side folder
+    /// (`<serial>/<base>/`) also holds under the same name: the older
+    /// downloader's copies of what the later one put there. Sorted.
+    copies: Vec<String>,
+}
+
+fn old_downloader_layout(serial_dir: &Path) -> Option<OldLayout> {
+    use mdl_core::mods::penguinscreen2 as pack;
+    if !serial_dir.join("09JSGME.exe").is_file() {
+        return None;
+    }
+    let mut out = OldLayout { loose: Vec::new(), user_customs: false, packs: Vec::new(), copies: Vec::new() };
+    for e in std::fs::read_dir(serial_dir.join("replacements")).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.starts_with(KEPT_PREFIX) {
+            continue;
+        }
+        if name == USER_CUSTOMS {
+            out.user_customs = true;
+        } else if pack::is_pack_folder_name(&name) {
+            out.packs.push(name);
+        } else {
+            out.loose.push(name);
+        }
+    }
+    if out.loose.is_empty() {
+        return None;
+    }
+    out.loose.sort();
+    out.packs.sort();
+    for p in &out.packs {
+        let Some((base, _)) = p.split_once("--v") else { continue };
+        let Ok(side) = std::fs::read_dir(serial_dir.join(base)) else { continue };
+        for e in side.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if std::fs::symlink_metadata(serial_dir.join(&name)).is_ok() && !out.copies.contains(&name) {
+                out.copies.push(name);
+            }
+        }
+    }
+    out.copies.sort();
+    Some(out)
+}
+
+/// The Mods page's sentence for what an older texture downloader installed.
+/// The launcher moves and deletes nothing: before a later downloader's pack
+/// is there it says to install again; after, it names what the older one
+/// left, which the game does not load and the player may delete.
+fn old_downloader_note(serial_dirs: &[PathBuf]) -> Option<String> {
+    let (dir, old) = serial_dirs.iter().find_map(|d| old_downloader_layout(d).map(|o| (d, o)))?;
+    let keep = if old.user_customs {
+        " Keep replacements/user-customs: it holds your own textures."
+    } else {
+        ""
+    };
+    if old.packs.is_empty() {
+        return Some(format!(
+            "The texture pack in {} was installed by an older texture downloader (before v2.0.7), in a layout \
+             PenguinScreen2 does not load, so the game shows its own textures. Press Texture downloader to install it \
+             again: a downloader from v2.0.7 on installs the folder PenguinScreen2 loads.{keep}",
+            dir.display()
+        ));
+    }
+    let beside = if old.copies.is_empty() { String::new() } else { format!("; and in {}: {}", dir.display(), old.copies.join(", ")) };
+    Some(format!(
+        "The texture pack {} is installed and is the one PenguinScreen2 loads. An older texture downloader's copy is \
+         still in {}, which the game does not load, so you can delete it to free space, unless you put files of your own \
+         in these folders: in replacements: {}{beside}.{keep}",
+        old.packs.join(", "),
+        dir.display(),
+        old.loose.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod old_downloader_note_tests {
+    use super::old_downloader_note;
+    use std::fs;
+
+    #[test]
+    fn only_the_old_layout_gets_the_sentence_and_nothing_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let serial = dir.path().join("SLUS-21770");
+        let dirs = vec![serial.clone()];
+        assert_eq!(old_downloader_note(&dirs), None, "no folder");
+
+        // The layout v2.0.7 installs: a named pack folder, 09JSGME.exe beside the pack, not in <serial>/.
+        fs::create_dir_all(serial.join("replacements/madden09deluxe-0-7--v20261214-d30a1d5-main")).unwrap();
+        fs::create_dir_all(serial.join("madden09deluxe-0-7/MODS")).unwrap();
+        fs::write(serial.join("madden09deluxe-0-7/09JSGME.exe"), b"x").unwrap();
+        assert_eq!(old_downloader_note(&dirs), None, "the v2.0.7 layout");
+
+        // 09JSGME.exe in <serial>/ with only named or set-aside folders in replacements/: not the old layout.
+        fs::write(serial.join("09JSGME.exe"), b"x").unwrap();
+        fs::create_dir_all(serial.join("replacements/launcher-kept_old")).unwrap();
+        assert_eq!(old_downloader_note(&dirs), None, "no loose pack files");
+
+        // The layout v2.0.6 installs: loose files in replacements/.
+        fs::write(serial.join("replacements/abc123.dds"), b"x").unwrap();
+        // (A named pack folder is already there, so the sentence names the old copy.)
+        let note = old_downloader_note(&dirs).expect("the old layout gets the sentence");
+        assert!(note.contains(&serial.display().to_string()) && note.contains("in replacements: abc123.dds"), "{note}");
+        assert!(serial.join("replacements/abc123.dds").is_file() && serial.join("09JSGME.exe").is_file(), "nothing moved");
+    }
+
+    /// Loose files with no `09JSGME.exe` in `textures/<serial>/` are not the
+    /// older downloader's: no sentence.
+    #[test]
+    fn loose_files_without_the_old_mark_get_no_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let serial = dir.path().join("SLUS-21770");
+        fs::create_dir_all(serial.join("replacements/teams")).unwrap();
+        fs::write(serial.join("replacements/abc123.dds"), b"x").unwrap();
+        assert_eq!(old_downloader_note(&[serial]), None);
+    }
+
+    /// Before a later downloader's pack: install again. After (the old copy
+    /// still beside it, as the Steam Machine run of v2.0.7 over v2.0.6 left
+    /// it): name the old copy, never the pack, user-customs, the emulator's
+    /// or the player's own folders.
+    #[test]
+    fn after_a_reinstall_the_sentence_names_only_the_old_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let serial = dir.path().join("SLUS-21770");
+        let dirs = vec![serial.clone()];
+        for f in ["09JSGME.exe", "JSGME README.txt"] {
+            fs::create_dir_all(&serial).unwrap();
+            fs::write(serial.join(f), b"x").unwrap();
+        }
+        for d in ["MODS", "alternates", "dumps", "my own", "replacements/- gear", "replacements/teams", "replacements/user-customs"] {
+            fs::create_dir_all(serial.join(d)).unwrap();
+        }
+        let before = old_downloader_note(&dirs).unwrap();
+        assert!(before.contains("Press Texture downloader") && before.contains("Keep replacements/user-customs"), "{before}");
+
+        let pack = "madden09deluxe-0-7--v20261214-d30a1d5-main";
+        fs::create_dir_all(serial.join("replacements").join(pack)).unwrap();
+        for d in ["MODS", "alternates"] {
+            fs::create_dir_all(serial.join("madden09deluxe-0-7").join(d)).unwrap();
+        }
+        for f in ["09JSGME.exe", "JSGME README.txt", "only-in-the-new-side-folder.txt"] {
+            fs::write(serial.join("madden09deluxe-0-7").join(f), b"x").unwrap();
+        }
+        let after = old_downloader_note(&dirs).unwrap();
+        assert!(!after.contains("Press Texture downloader"), "{after}");
+        assert!(after.contains(&format!("The texture pack {pack} is installed")), "{after}");
+        assert!(after.contains("in replacements: - gear, teams;"), "{after}");
+        assert!(after.contains("unless you put files of your own in these folders"), "{after}");
+        assert!(after.contains(": 09JSGME.exe, JSGME README.txt, MODS, alternates."), "{after}");
+        assert!(after.contains("Keep replacements/user-customs"), "{after}");
+        for never in ["dumps", "my own", "madden09deluxe-0-7,", "user-customs,", "only-in-the-new-side-folder"] {
+            assert!(!after.contains(never), "{never:?} named: {after}");
+        }
+        assert!(serial.join("replacements/teams").is_dir() && serial.join("MODS").is_dir(), "nothing moved");
     }
 }
 
@@ -420,8 +611,9 @@ pub async fn m09_stock_disc(path: String) -> Result<StateView, String> {
 }
 
 /// The release's roster card, installed into the launcher's PenguinScreen2
-/// folder right after the stock disc stage built the version, so it is there
-/// before that folder's first boot. `use_ejected_slot` is the player's Yes to the core's
+/// folder right after the memory card step (so the player's own cards are
+/// copied first and keep their names and slots), before that folder's first
+/// boot. Settings' "Install the release's roster card" runs it again. `use_ejected_slot` is the player's Yes to the core's
 /// ejected-slot question (`version_files::EJECTED_SLOT_{1,2}_QUESTION`): the
 /// page's `M09EjectedSlot.answer` runs this again with `useEjectedSlot: true`
 /// when the first try answers the question. Says what happened.
@@ -559,7 +751,7 @@ fn play_inputs(p: &Platform) -> Result<(PathBuf, PathBuf), String> {
     }
     let sum = f.summary();
     let settings = load_settings(p)?;
-    let emu = settings.runtime_exe.or(sum.emulator).ok_or("No PenguinScreen2 program is set. Choose it in Settings.")?;
+    let emu = settings.runtime_exe.or(sum.emulator).ok_or("No PenguinScreen2 program is set. In Settings, under PenguinScreen2, download it or press Use on a kept version.")?;
     let image = settings.game_path.or(sum.deluxe_image).ok_or("No Deluxe version is built yet.")?;
     Ok((emu, image))
 }
@@ -626,6 +818,123 @@ pub async fn m09_set_mod(name: String, on: bool) -> Result<StateView, String> {
         }
         settings.save(&file).map_err(s)?;
         state(p)
+    })
+    .await
+}
+
+/// The cheats list for the version that plays: `cheats` absent and `note`
+/// saying why when there is none.
+#[derive(Debug, Serialize)]
+pub struct CheatsView {
+    cheats: Option<Vec<mdl_core::cheats::CheatState>>,
+    off_for_this_game: bool,
+    note: Option<String>,
+}
+
+/// The version that plays, its emulator folder, its CRC and the release's
+/// cheats for it. The release's zip is downloaded once into
+/// `<data>/games/madden09/releases/<tag>/`; without a connection, a zip
+/// downloaded before for this version is used.
+fn cheats_for(p: &Platform) -> Result<Result<(PathBuf, String, Vec<mdl_core::cheats::Cheat>), String>, String> {
+    use mdl_core::cheats;
+    use mdl_core::version_files as vf;
+    let f = open_flow(p)?;
+    let sum = f.summary();
+    let settings = load_settings(p)?;
+    let (version, image) = playing(p, &sum, &settings)?;
+    let (Some(version), Some(image)) = (version, image) else { return Ok(Err("No Deluxe version is built yet.".into())) };
+    let crc = mdl_core::iso9660::disc_crc(&image).map_err(|e| format!("The launcher could not read the game's CRC from {}: {e}", image.display()))?.hex();
+    let data_root = p.paths.data_root().map_err(s)?;
+    let releases = data_root.join("games").join(PROFILE.id).join("releases");
+    let Some(api) = vf::release_api(PROFILE) else { return Ok(Err(cheats::NO_CHEATS.into())) };
+    let fetched = vf::fetch_release_tag(api, &version).and_then(|tag| match tag {
+        Some(tag) => cheats::fetch_zip(api, &tag, &releases.join(&tag)),
+        None => Ok(None),
+    });
+    let bytes = match fetched {
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(Err(cheats::NO_CHEATS.into())),
+        Err(e) => match cached_cheats_zip(&releases, &version) {
+            Some(b) => b,
+            None => return Err(e.to_string()),
+        },
+    };
+    let list = cheats::read_zip(&bytes, &crc).map_err(s)?;
+    if list.is_empty() {
+        return Ok(Err(cheats::NO_CHEATS_FOR_THIS_VERSION.into()));
+    }
+    let managed = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?;
+    Ok(Ok((managed.join("PenguinScreen2"), crc, list)))
+}
+
+/// A cheats zip downloaded before for `version` (a release folder `v<version>`
+/// or `v<version>-...`), for when the release cannot be reached.
+fn cached_cheats_zip(releases: &Path, version: &str) -> Option<Vec<u8>> {
+    let exact = format!("v{version}");
+    let prefix = format!("v{version}-");
+    std::fs::read_dir(releases).ok()?.flatten().find_map(|d| {
+        let n = d.file_name().to_string_lossy().into_owned();
+        if n != exact && !n.starts_with(&prefix) {
+            return None;
+        }
+        std::fs::read_dir(d.path()).ok()?.flatten().find_map(|f| {
+            let name = f.file_name().to_string_lossy().to_ascii_lowercase();
+            name.ends_with(mdl_core::cheats::ZIP_SUFFIX).then(|| std::fs::read(f.path()).ok()).flatten()
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn m09_cheats() -> Result<CheatsView, String> {
+    blocking(|p| {
+        Ok(match cheats_for(p)? {
+            Err(note) => CheatsView { cheats: None, off_for_this_game: false, note: Some(note) },
+            Ok((emu, crc, list)) => {
+                let mut v = mdl_core::cheats::view(&emu, PROFILE.game_id, &crc, &list).map_err(s)?;
+                let mut note = None;
+                if !v.left_over.is_empty() {
+                    // Cheats the launcher turned on that the release no longer
+                    // has: removed now, the way a switch would, while nothing runs.
+                    let on: Vec<String> = v.cheats.iter().filter(|c| c.on).map(|c| c.cheat.id.clone()).collect();
+                    let swept = (|| -> Result<String, String> {
+                        let _guard = crate::LaunchGuard::acquire()?;
+                        let settings = load_settings(p)?;
+                        let sum = open_flow(p)?.summary();
+                        if let Some(runtime) = settings.runtime_exe.or(sum.emulator) {
+                            mdl_core::runtime::ensure_emulator_idle(&runtime, mdl_core::game_profile::Emulator::PenguinScreen2).map_err(s)?;
+                        }
+                        Ok(mdl_core::cheats::apply(&emu, PROFILE.game_id, &crc, &list, &on).map_err(s)?.explain())
+                    })();
+                    note = Some(match swept {
+                        Ok(done) => done,
+                        Err(why) => format!(
+                            "Still on, but no longer in the release: {}. They are removed the next time this list opens while the game is closed. ({why})",
+                            v.left_over.join(", ")
+                        ),
+                    });
+                    v = mdl_core::cheats::view(&emu, PROFILE.game_id, &crc, &list).map_err(s)?;
+                }
+                CheatsView { cheats: Some(v.cheats), off_for_this_game: v.off_for_this_game, note }
+            }
+        })
+    })
+    .await
+}
+
+/// Make exactly the cheats in `on` the ones that are on. Not while the game
+/// runs: the launch lock is held, and the emulator must be closed.
+#[tauri::command]
+pub async fn m09_cheats_apply(on: Vec<String>) -> Result<String, String> {
+    blocking(move |p| {
+        let _guard = crate::LaunchGuard::acquire()?;
+        let (emu, crc, list) = cheats_for(p)??;
+        let settings = load_settings(p)?;
+        let sum = open_flow(p)?.summary();
+        if let Some(runtime) = settings.runtime_exe.or(sum.emulator) {
+            mdl_core::runtime::ensure_emulator_idle(&runtime, mdl_core::game_profile::Emulator::PenguinScreen2).map_err(s)?;
+        }
+        let done = mdl_core::cheats::apply(&emu, PROFILE.game_id, &crc, &list, &on).map_err(s)?;
+        Ok(done.explain())
     })
     .await
 }

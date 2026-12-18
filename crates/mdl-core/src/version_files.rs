@@ -139,7 +139,7 @@ pub const CRC_IS_NOT_A_CRC: &str = "A CRC is eight hexadecimal digits, as the em
 /// Said when a file a release is said to hold does not match its checksum.
 pub const RELEASE_FILE_CHANGED: &str = "A file of this release does not match the checksum the release published. Download it again and try again.";
 
-fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+pub(crate) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io { path: path.to_path_buf(), source }
 }
 
@@ -177,7 +177,7 @@ fn is_c_space(c: char) -> bool {
 /// A pnach line exactly as the emulator reads it (`Patch::TrimPatchLine`):
 /// whitespace stripped, then everything from `//` on erased, with no second
 /// strip, so `[name] // note` is `[name] ` to it.
-fn trim_patch_line(line: &str) -> &str {
+pub(crate) fn trim_patch_line(line: &str) -> &str {
     let t = line.trim_matches(is_c_space);
     match t.find("//") {
         Some(at) => &t[..at],
@@ -186,7 +186,7 @@ fn trim_patch_line(line: &str) -> &str {
 }
 
 /// The lines of a pnach as the emulator splits them (`std::getline`).
-fn patch_lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn patch_lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n')
 }
 
@@ -319,6 +319,10 @@ pub struct RecordedFile {
     /// The file name in the cheats folder.
     pub file: String,
     pub sha256: String,
+    /// Written by the cheats list (`crate::cheats`), not by a version's own
+    /// pnach set: only these are swept when a cheat leaves the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cheat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +364,7 @@ impl Record {
         self.seeded.iter().any(|s| s == settings) || self.enabled.iter().any(|e| e.settings == settings)
     }
 
-    fn save(&self, path: &Path) -> Result<()> {
+    pub(crate) fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(io(parent))?;
         }
@@ -386,7 +390,7 @@ pub fn settings_value(doc: &IniDocument, section: &str, key: &str) -> Option<Str
 /// Set a key where that reader will find it: the pair it reads now, in
 /// whatever case it is written; else at the end of the first section of
 /// that name, in whatever case; else in a new section.
-fn set_settings_value(doc: &mut IniDocument, section: &str, key: &str, value: &str) {
+pub(crate) fn set_settings_value(doc: &mut IniDocument, section: &str, key: &str, value: &str) {
     let found = doc
         .all_pairs()
         .into_iter()
@@ -402,12 +406,12 @@ fn set_settings_value(doc: &mut IniDocument, section: &str, key: &str, value: &s
 }
 
 /// The spelling of the first section of this name, without regard to case.
-fn section_spelling(doc: &IniDocument, section: &str) -> String {
+pub(crate) fn section_spelling(doc: &IniDocument, section: &str) -> String {
     doc.section_names().into_iter().find(|n| n.eq_ignore_ascii_case(section)).unwrap_or_else(|| section.to_string())
 }
 
 /// One emulator data folder (`<datapath>/PenguinScreen2`) and its settings.
-struct Emu {
+pub(crate) struct Emu {
     root: PathBuf,
     settings_path: PathBuf,
     doc: IniDocument,
@@ -415,7 +419,7 @@ struct Emu {
 }
 
 impl Emu {
-    fn open(root: &Path) -> Result<Emu> {
+    pub(crate) fn open(root: &Path) -> Result<Emu> {
         let settings_path = root.join("inis").join("PenguinScreen2.ini");
         let existing = match std::fs::read_to_string(&settings_path) {
             Ok(s) => s,
@@ -427,13 +431,13 @@ impl Emu {
 
     /// A `[Folders]` folder as the emulator resolves it: relative to the
     /// data folder unless absolute.
-    fn folder(&self, key: &str, default: &str) -> PathBuf {
+    pub(crate) fn folder(&self, key: &str, default: &str) -> PathBuf {
         let value = settings_value(&self.doc, "Folders", key).filter(|v| !v.is_empty());
         let p = Path::new(value.as_deref().unwrap_or(default));
         if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) }
     }
 
-    fn record_path(&self) -> PathBuf {
+    pub(crate) fn record_path(&self) -> PathBuf {
         self.root.join("inis").join(RECORD_FILE)
     }
 
@@ -461,17 +465,17 @@ impl Emu {
 }
 
 /// A version's own game settings file, `gamesettings/<serial>_<CRC>.ini`.
-struct GameSettings {
-    path: PathBuf,
+pub(crate) struct GameSettings {
+    pub(crate) path: PathBuf,
     /// Its file name, as the record names it.
-    name: String,
-    doc: IniDocument,
+    pub(crate) name: String,
+    pub(crate) doc: IniDocument,
 }
 
 impl GameSettings {
     /// Read before anything is written: a file that is there but cannot be
     /// read (not UTF-8, say) stops the install with nothing changed.
-    fn read(emu: &Emu, serial: &str, crc: &str) -> Result<GameSettings> {
+    pub(crate) fn read(emu: &Emu, serial: &str, crc: &str) -> Result<GameSettings> {
         let name = format!("{serial}_{crc}.ini");
         let path = emu.folder("GameSettings", "gamesettings").join(&name);
         let text = match std::fs::read_to_string(&path) {
@@ -672,7 +676,7 @@ fn plan_pnach(emu: &Emu, record: &Record, serial: &str, crc: &str, sources: &[Pa
         if has_unlabelled_patch(&text) {
             plan.unlabelled.push(target.clone());
         }
-        let entry = RecordedFile { file: name.clone(), sha256: sha.clone() };
+        let entry = RecordedFile { file: name.clone(), sha256: sha.clone(), cheat: false };
         if target.exists() || target.symlink_metadata().is_ok() {
             let current = file_sha256(&target)?;
             let recorded = record.pnach.iter().any(|r| r.file == name && r.sha256 == current);

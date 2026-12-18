@@ -43,11 +43,12 @@ The launcher walks you through nine steps and saves your progress after each one
    checksums (on Windows also its signature), or you choose a PenguinScreen2 you already have.
 3. **Your stock disc.** You choose your disc image. It is only read. The newest Deluxe version is downloaded as a
    patch from the Madden Deluxe team and built into its own file, and the result is checked against the team's own
-   checksum. The release's roster memory card is then put in the first free memory card slot (the launcher asks
-   before using a slot you emptied). Setup does not install the release's cheat files (`.pnach`).
+   checksum. Setup does not turn on any of the release's cheats; the Mods page lists them.
 4. **BIOS folder.** The BIOS file is copied into the launcher's folder; yours is only read. A different BIOS already in
    the launcher's folder is moved to the folder beside it, never deleted.
 5. **Memory cards** (optional). Cards you already have are copied in. A card that is already there is never replaced.
+   Then, whether you copied cards or started with new ones, the release's roster memory card is put in the first
+   free memory card slot (the launcher asks before using a slot you emptied).
 6. **Controller.**
 7. **Updates.** Whether the launcher installs its own updates by itself or asks first.
 8. **Preparing.** The launcher writes its own PenguinScreen2 settings, in its own folder. Your own PenguinScreen2
@@ -68,7 +69,11 @@ The launcher walks you through nine steps and saves your progress after each one
     which version plays.
   - **Deluxe versions** builds a newer Deluxe version into its own file and lets you switch between the versions you
     keep.
-- **Mods** turns the texture pack's optional mods on and off.
+- **Mods** turns the texture pack's optional mods on and off, and lists the Deluxe release's cheats for your version,
+  each with its own switch. Every cheat starts off. Cheats that change the same part of the game (the team's
+  alternative Superstar cameras) can only be on one at a time. A cheat file you changed or put there yourself is left
+  as it is. The team marks some cheats as tests: they may not work yet. A cheat you turned on that a newer release of
+  the same version no longer has is removed the next time you open the list (unless you changed its file).
 
 On Windows the installer also registers a `maddendeluxe://` link. Opening such a link only starts the launcher, or
 brings its window forward.
@@ -131,7 +136,13 @@ full text is in [LICENSE](LICENSE).
 Two programs ship beside the launcher under their own licences, each with its licence text in the package:
 [SDL 3](https://libsdl.org) (zlib licence) reads the controllers, and [xdelta3](https://github.com/jmacd/xdelta-gpl)
 (GNU GPL version 2, shipped with its source) applies the Deluxe patches. The Linux AppImage also carries the GTK and
-WebKitGTK libraries the window needs, under their own licences (mostly the LGPL).
+WebKitGTK libraries the window needs, under their own licences (mostly the LGPL); each one's copyright file, which
+holds its licence, is in the AppImage under `usr/share/licenses/system`.
+
+The programs are built from open-source Rust crates. Their licence texts are in one file in the package:
+`licenses\rust-crates\THIRD-PARTY.txt` in the Windows install folder, `usr/share/licenses/rust-crates/THIRD-PARTY.txt`
+in the AppImage. `installer/third-party-licences.sh` writes it for the AppImage and the Windows cross-build; a
+Windows build made on Windows (`installer/windows/build.ps1`) writes it itself.
 
 The launcher's programs include the controller list from
 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) (zlib licence, copyright Sam Lantinga), in
