@@ -584,6 +584,24 @@ pub fn remove_own_for_crc(emulator_data: &Path, serial: &str, crc: u32) -> Resul
     Ok(removed)
 }
 
+/// Remove every conversion file the launcher wrote for `serial` in a data
+/// folder's user tier, whatever its version or CRC: when the player moves to
+/// another PenguinScreen2 folder, the launcher's files leave the old one. A
+/// file the launcher did not write is never touched. The paths removed.
+pub fn remove_all_own(emulator_data: &Path, serial: &str) -> Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    for dir in serial_folders(&emulator_data.join("vrmods"), serial) {
+        for path in yaml_files_deep(&dir) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            if is_ours(&text) {
+                std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+                removed.push(path);
+            }
+        }
+    }
+    Ok(removed)
+}
+
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;

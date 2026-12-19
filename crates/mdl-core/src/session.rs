@@ -473,6 +473,27 @@ fn prepare_penguinscreen2(platform: &Platform, req: &LaunchRequest) -> Result<Wr
     }
     let mut doc = IniDocument::parse(&existing);
     let mut overlay = crate::user_template::penguinscreen2_settings(bios.as_deref());
+    // The texture pack lives in the player's own PenguinScreen2 folder, so the
+    // emulator opened on its own finds it too: a pack still in the launcher's
+    // folder moves there first (the emulator is idle, checked above), then the
+    // launcher's copy of the emulator is pointed at the folder in use.
+    let emulator_data = dir.join("PenguinScreen2");
+    if let Some(note) = crate::mods::penguinscreen2::move_to_own_folder(&emulator_data, req.profile.game_id) {
+        // A move that did not happen is a warning, so the launcher's log file
+        // (warnings and up) keeps it beside what the window shows.
+        if crate::player_ps2::read_chosen(&emulator_data).move_problem.is_some() {
+            tracing::warn!("textures: {note}");
+        } else {
+            tracing::info!("textures: {note}");
+        }
+    }
+    let textures = crate::mods::penguinscreen2::textures_root_in_use(&emulator_data, req.profile.game_id);
+    if let Some(value) = crate::user_template::penguinscreen2_textures_folder(&emulator_data, &textures, doc.get("Folders", "Textures")) {
+        // Key by key: the section may already hold the BIOS folder.
+        for (section, keys) in crate::user_template::penguinscreen2_textures_folder_setting(value) {
+            overlay.entry(section).or_default().extend(keys);
+        }
+    }
     if texture_mods_request(platform, &dir, req.profile, &req.game_path)?.is_some() {
         overlay.extend(crate::user_template::penguinscreen2_texture_settings());
     }
@@ -716,10 +737,68 @@ pub(crate) fn gate_conversion(
 ) -> Result<ConversionGate> {
     use crate::mods::ps2_conversion as conversion;
     if runtime_version.is_1_0_or_later() {
-        conversion::ensure_conversion(emulator_data, &shipped_vrmods(runtime_exe), serial, version, crc, pack_base)
-            .map(ConversionGate::Provided)
+        let outcome = conversion::ensure_conversion(emulator_data, &shipped_vrmods(runtime_exe), serial, version, crc, pack_base)
+            .map(ConversionGate::Provided);
+        own_folder_conversion(emulator_data, runtime_exe, serial, version, crc, pack_base);
+        outcome
     } else {
         conversion::remove_own_for_crc(emulator_data, serial, crc).map(ConversionGate::Withheld)
+    }
+}
+
+/// Remove the launcher's own conversion files for a version that is no
+/// longer kept: in the launcher's emulator folder and in the player's own
+/// PenguinScreen2 folder (default `vrmods` only). A file the launcher did not
+/// write, or wrote for another version, stays. Returns one sentence per
+/// folder a file went from, or a problem.
+pub fn remove_version_conversions(emulator_data: &Path, serial: &str, version: &str) -> Vec<String> {
+    let mut roots = vec![emulator_data.to_path_buf()];
+    if let (Some(own), Some(vrmods)) = (crate::player_ps2::own_data_root(emulator_data), crate::player_ps2::own_vrmods_root(emulator_data)) {
+        if own != emulator_data && vrmods == own.join("vrmods") {
+            roots.push(own);
+        }
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        match crate::mods::ps2_conversion::remove_conversion(&root, serial, version) {
+            Ok(true) => out.push(format!(
+                "removed the PenguinScreen2 conversion file for Deluxe {version} from {}",
+                crate::mods::ps2_conversion::user_tier_dir(&root, serial).display()
+            )),
+            Ok(false) => {}
+            Err(e) => out.push(format!("the PenguinScreen2 conversion file for Deluxe {version} stays: {e}")),
+        }
+    }
+    out
+}
+
+/// The same conversion file in the player's own PenguinScreen2 folder
+/// ([`crate::player_ps2`]), by the same rules (written only when no file the
+/// emulator loads covers the version; never over a file the launcher did not
+/// write; removed once the emulator ships one), so PenguinScreen2 opened from
+/// its own shortcut knows the Deluxe version and names its pack. Which
+/// PenguinScreen2 the player opens there is not known: the launcher judges
+/// what it ships by its own PenguinScreen2. Only into the default `vrmods`
+/// folder name; a player who moved it (`[Folders] VRMods`) is told, not
+/// followed. Never stops a launch: a failure is logged.
+fn own_folder_conversion(emulator_data: &Path, runtime_exe: &Path, serial: &str, version: &str, crc: u32, pack_base: &str) {
+    let (Some(own), Some(vrmods)) = (crate::player_ps2::own_data_root(emulator_data), crate::player_ps2::own_vrmods_root(emulator_data)) else {
+        return;
+    };
+    if own == emulator_data || crate::mods::penguinscreen2::seeded("no-own-conversion") {
+        return;
+    }
+    if vrmods != own.join("vrmods") {
+        tracing::info!(
+            "textures: no conversion file in your own PenguinScreen2 folder: its vr-mods folder is {}, which the launcher \
+             does not write",
+            vrmods.display()
+        );
+        return;
+    }
+    match crate::mods::ps2_conversion::ensure_conversion(&own, &shipped_vrmods(runtime_exe), serial, version, crc, pack_base) {
+        Ok(outcome) => tracing::info!("textures: conversion for CRC {crc:08X} in your own PenguinScreen2 folder: {outcome:?}"),
+        Err(e) => tracing::warn!("textures: your own PenguinScreen2 folder: {e}"),
     }
 }
 
