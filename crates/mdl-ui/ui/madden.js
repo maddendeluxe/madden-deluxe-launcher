@@ -188,6 +188,10 @@ function draw() {
     return el("div", { class: "mod" }, el("span", {}, k.name, " ", el("span", { class: "muted" }, "(" + what + ")")), open);
   }) : [el("p", { class: "muted" }, "None")]));
   $("textures-path").textContent = s.texture_folder || "not set";
+  $("own-ps2-path").textContent = (s.own_ps2_folder || "not known") + (s.own_ps2_chosen ? " (chosen)" : " (the usual folder)");
+  $("own-ps2-usual").hidden = !s.own_ps2_chosen;
+  $("own-ps2-move").textContent = s.pack_waiting_note || "";
+  $("play-textures-note").textContent = s.pack_waiting_note || "";
   // Kept Deluxe versions: the one that plays, and Use for each other.
   $("deluxe-kept").replaceChildren(...(s.deluxe_kept || []).map((k) => {
     const use = el("button", { type: "button", title: k.disc }, k.plays ? "Plays" : "Use");
@@ -234,8 +238,20 @@ async function loadCheats(said) {
 }
 $("cheats-load").addEventListener("click", () => loadCheats());
 $("play-button").addEventListener("click", async () => {
-  const b = $("play-button"); $("play-result").textContent = "The game is running. Close its window to come back here.";
+  const b = $("play-button");
+  $("play-result").textContent = (state && state.pack_move_pending)
+    ? "Moving the texture pack to your PenguinScreen2 folder first (across drives this can take a minute), then the game starts. Close its window to come back here."
+    : "The game is running. Close its window to come back here.";
   const r = await run("m09_play", {}, b); $("play-result").textContent = r || "";
+  refresh();
+});
+$("own-ps2-folder").addEventListener("click", async () => {
+  const p = await invoke("m09_pick", { kind: "ps2folder" });
+  if (!p) return;
+  const r = await run("m09_own_ps2_folder", { path: p }, $("own-ps2-folder")); $("own-ps2-note").textContent = r || ""; refresh();
+});
+$("own-ps2-usual").addEventListener("click", async () => {
+  const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); $("own-ps2-note").textContent = r || ""; refresh();
 });
 $("downloader").addEventListener("click", async () => {
   const b = $("downloader"); $("downloader-note").textContent = "Checking the newest release…";

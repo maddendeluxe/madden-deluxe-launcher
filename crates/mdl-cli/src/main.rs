@@ -127,6 +127,15 @@ enum TexturesCommand {
         #[arg(long)]
         downloader: Option<PathBuf>,
     },
+    /// Your own PenguinScreen2 folder: where the texture pack and the Deluxe
+    /// conversion file go, so PenguinScreen2 opened on its own finds them.
+    /// Give the folder of a portable copy or the Flatpak (it holds inis/);
+    /// --usual goes back to the usual one; neither shows the one in use.
+    OwnFolder {
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        usual: bool,
+    },
     /// List the JSGME mods of a version's pack.
     Mods {
         #[arg(long, default_value = "madden09")]
@@ -684,6 +693,21 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
             println!("Downloader      {}", settings.texture_downloader.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(not set)".into()));
             Ok(OK)
         }
+        TexturesCommand::OwnFolder { path, usual } => {
+            let emu = emulator_data()?;
+            if path.is_some() || usual {
+                println!("{}", mdl_core::player_ps2::choose(&emu, path.as_deref(), "SLUS-21770")?);
+            }
+            let chosen = mdl_core::player_ps2::read_chosen(&emu);
+            match mdl_core::player_ps2::own_data_root(&emu) {
+                Some(f) => println!("PenguinScreen2 folder  {}{}", f.display(), if chosen.folder.is_some() { " (chosen)" } else { " (the usual folder)" }),
+                None => println!("PenguinScreen2 folder  not known"),
+            }
+            if let Some(prev) = chosen.previous {
+                println!("The texture pack is still in {} and moves at the next Play.", prev.display());
+            }
+            Ok(OK)
+        }
         TexturesCommand::Mods { game, version } => {
             let Some(profile) = profile_for(&game) else {
                 eprintln!("{game:?} is not a PlayStation 2 game profile. Use madden09.");
@@ -732,8 +756,8 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
         }
         TexturesCommand::OpenDownloader { git_ref, game, version } => {
             let args = match (&git_ref, profile_for(&game)) {
-                (Some(r), Some(_)) => pack::downloader_args(
-                    &emulator_data()?.join("textures"),
+                (Some(r), Some(profile)) => pack::downloader_args(
+                    &pack::textures_root_in_use(&emulator_data()?, profile.game_id),
                     r,
                     version.as_deref().map(|v| pack::pack_base_for(&settings, v)).as_deref(),
                 )
@@ -756,7 +780,7 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
                             return Ok(PROBLEM);
                         }
                     };
-                    let textures = emulator_data()?.join("textures");
+                    let textures = pack::textures_root_in_use(&emulator_data()?, profile.game_id);
                     let Some(args) = mdl_core::texture_downloader::request_for(true, &textures, Some(v), &newest, &settings) else {
                         eprintln!("Deluxe {v} has no texture release to name. Give --ref.");
                         return Ok(PROBLEM);
@@ -1074,6 +1098,14 @@ fn versions(platform: &Platform, what: VersionsCommand) -> mdl_core::Result<std:
                 }
                 Ok(())
             };
+            // The launcher's conversion files of the versions whose discs went.
+            let remove_profiles = |discs: &[PathBuf]| {
+                for v in plan.versions.iter().filter(|v| discs.contains(&v.disc)) {
+                    for line in mdl_core::session::remove_version_conversions(&emulator_data, &serial, &v.version) {
+                        println!("{line}");
+                    }
+                }
+            };
             let report = match kept::apply_prune(&lock, &plan) {
                 Ok(report) => report,
                 Err(stopped) => {
@@ -1091,7 +1123,8 @@ fn versions(platform: &Platform, what: VersionsCommand) -> mdl_core::Result<std:
                     for note in &done.notes {
                         println!("{note}");
                     }
-                    // The discs it did remove take their cheat files with them.
+                    // The discs it did remove take their cheat and conversion files with them.
+                    remove_profiles(&done.discs);
                     if let Err(e) = remove_cheats(&done.discs) {
                         eprintln!("{}", e.player_message());
                     }
@@ -1104,6 +1137,7 @@ fn versions(platform: &Platform, what: VersionsCommand) -> mdl_core::Result<std:
             for note in &report.notes {
                 println!("{note}");
             }
+            remove_profiles(&report.discs);
             remove_cheats(&report.discs)?;
             Ok(OK)
         }

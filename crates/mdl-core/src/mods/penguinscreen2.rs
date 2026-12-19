@@ -56,6 +56,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::jsgme::{read_deluxe_mod, DeluxeMod, DELUXE_MODS_DIR};
 use crate::platform::{Error, Result};
+use crate::player_ps2::holds_anything;
 use crate::supervisor::Supervisor;
 
 /// The launcher's record of the mod files it placed and the pack files it
@@ -230,9 +231,294 @@ fn name_of(path: &Path) -> String {
 
 /// Where the JSGME mods are when no setting names their folder: the
 /// downloader keeps them beside the pack's folder,
-/// `<emulator data>/textures/<serial>/<base>/MODS`.
+/// `<serial textures folder>/<base>/MODS` ([`serial_textures_dir`]).
 pub fn default_mods_dir(emulator_data: &Path, serial: &str, base: &str) -> PathBuf {
-    emulator_data.join("textures").join(serial).join(base).join(DELUXE_MODS_DIR)
+    serial_textures_dir(emulator_data, serial).join(base).join(DELUXE_MODS_DIR)
+}
+
+/// The launcher's own copy of a serial's textures folder,
+/// `<emulator data>/textures/<serial>`: where packs were installed before the
+/// pack moved to the player's own PenguinScreen2 folder.
+pub fn launcher_serial_textures_dir(emulator_data: &Path, serial: &str) -> PathBuf {
+    emulator_data.join("textures").join(serial)
+}
+
+/// The serial's textures folder in the player's earlier PenguinScreen2 folder,
+/// while the pack still sits there after they chose another one in Settings
+/// ([`crate::player_ps2::choose`]).
+fn previous_serial_textures_dir(emulator_data: &Path, serial: &str) -> Option<PathBuf> {
+    crate::player_ps2::previous_data_root(emulator_data).map(|root| crate::player_ps2::textures_root_of(&root).join(serial))
+}
+
+/// The serial's textures folder the launcher and its PenguinScreen2 use: the
+/// player's own PenguinScreen2 textures folder (`<own textures>/<serial>`,
+/// [`crate::player_ps2::own_textures_root`]: the folder they chose in
+/// Settings, else the usual one), so PenguinScreen2 opened from its own
+/// shortcut finds the same pack. Until
+/// [`move_to_own_folder`] has moved it, the folder the pack still sits in: the
+/// launcher's own copy ([`launcher_serial_textures_dir`]) or the player's
+/// earlier folder. The launcher's own copy too when the player's folder is not
+/// known. `emulator_data` is the launcher's emulator data root
+/// (`<-datapath>/PenguinScreen2`).
+pub fn serial_textures_dir(emulator_data: &Path, serial: &str) -> PathBuf {
+    let launcher = launcher_serial_textures_dir(emulator_data, serial);
+    if holds_anything(&launcher) || seeded("pack-stays") {
+        return launcher;
+    }
+    if let Some(prev) = previous_serial_textures_dir(emulator_data, serial).filter(|p| holds_anything(p)) {
+        return prev;
+    }
+    match crate::player_ps2::own_textures_root(emulator_data) {
+        Some(root) => root.join(serial),
+        None => launcher,
+    }
+}
+
+/// The textures folder ([`serial_textures_dir`]'s parent) the launcher's
+/// PenguinScreen2 is told about in `[Folders] Textures`.
+pub fn textures_root_in_use(emulator_data: &Path, serial: &str) -> PathBuf {
+    let dir = serial_textures_dir(emulator_data, serial);
+    dir.parent().map(Path::to_path_buf).unwrap_or(dir)
+}
+
+/// Move a serial's textures folder into the player's own PenguinScreen2
+/// folder, once: from the launcher's own copy (a pack installed before), else
+/// from the player's earlier folder (after they chose another in Settings).
+/// Done only when the source holds anything, the player's folder is known, and
+/// its `<serial>` folder is missing or empty (a pack of the player's own there
+/// is never touched, and the launcher keeps using the source). A rename when
+/// both are on one drive; across drives, [`copy_across`]: copied, checked file
+/// by file, put in place, and only then removed from the source. Anything that
+/// fails leaves the source as it was. Call it while no emulator and no texture
+/// downloader runs. `None` when there was nothing to do; else one sentence for
+/// the log. A move that did not happen is also kept for the window
+/// ([`crate::player_ps2::set_move_problem`]).
+pub fn move_to_own_folder(emulator_data: &Path, serial: &str) -> Option<String> {
+    let outcome = move_to_own_folder_inner(emulator_data, serial);
+    let problem = match &outcome {
+        Some((false, sentence)) => Some(sentence.clone()),
+        _ => None,
+    };
+    if let Err(e) = crate::player_ps2::set_move_problem(emulator_data, problem) {
+        tracing::warn!("textures: the move's outcome was not kept for the window: {e}");
+    }
+    outcome.map(|(_, sentence)| sentence)
+}
+
+/// [`move_to_own_folder`]: `(moved, sentence)`.
+fn move_to_own_folder_inner(emulator_data: &Path, serial: &str) -> Option<(bool, String)> {
+    if seeded("no-pack-move") {
+        return None;
+    }
+    let launcher = launcher_serial_textures_dir(emulator_data, serial);
+    let (from, from_previous) = if holds_anything(&launcher) {
+        (launcher, false)
+    } else {
+        match previous_serial_textures_dir(emulator_data, serial) {
+            Some(prev) if holds_anything(&prev) => (prev, true),
+            _ => {
+                // Nothing left to move from an earlier folder: forget it.
+                let _ = crate::player_ps2::clear_previous(emulator_data);
+                return None;
+            }
+        }
+    };
+    let to = crate::player_ps2::own_textures_root(emulator_data)?.join(serial);
+    if crate::player_ps2::same_folder(&from, &to) {
+        if from_previous {
+            let _ = crate::player_ps2::clear_previous(emulator_data);
+        }
+        return None;
+    }
+    let what = if from_previous { "your earlier PenguinScreen2 folder" } else { "the launcher's folder" };
+    let stays = "PenguinScreen2 opened on its own does not show the Deluxe textures until it moves; Play in the launcher still does.";
+    if holds_anything(&to) {
+        return Some((false, format!(
+            "The texture pack stays in {what} {}: the PenguinScreen2 folder {} already holds textures for this game, \
+             and the launcher does not mix the two. {stays}",
+            from.display(),
+            to.display()
+        )));
+    }
+    if let Some(parent) = to.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Some((false, format!("The texture pack stays in {what} {}: {} could not be made ({e}). {stays}", from.display(), parent.display())));
+        }
+    }
+    // An empty folder of that name is in the way of the rename.
+    if to.is_dir() {
+        let _ = std::fs::remove_dir(&to);
+    }
+    let renamed = if forced_across() { Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices)) } else { std::fs::rename(&from, &to) };
+    let moved = match renamed {
+        Ok(()) => Ok("moved"),
+        Err(e) if crosses_devices(&e) && !seeded("no-cross-copy") => copy_across(&from, &to).map(|()| "copied to the other drive and moved"),
+        Err(e) => Err(e.to_string()),
+    };
+    match moved {
+        Ok(how) => {
+            if from_previous {
+                let _ = crate::player_ps2::clear_previous(emulator_data);
+            }
+            Some((true, format!(
+                "The texture pack {how} from {what} {} to your PenguinScreen2 folder {}, so PenguinScreen2 opened \
+                 on its own finds it too.",
+                from.display(),
+                to.display()
+            )))
+        }
+        Err(why) => Some((false, format!(
+            "The texture pack stays in {what} {}: it could not be moved to {} ({why}). {stays}",
+            from.display(),
+            to.display()
+        ))),
+    }
+}
+
+/// Whether a rename failed because the two folders are on different drives
+/// (Linux EXDEV 18, Windows ERROR_NOT_SAME_DEVICE 17).
+fn crosses_devices(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::CrossesDevices
+        || (cfg!(unix) && e.raw_os_error() == Some(18))
+        || (cfg!(windows) && e.raw_os_error() == Some(17))
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_ACROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SPACE_FOR_TEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static DROP_ONE_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the next copy on this test's thread leave one file out, as a copy
+/// cut short would.
+#[cfg(test)]
+pub(crate) fn drop_one_file_for_test(drop: bool) {
+    DROP_ONE_FOR_TEST.with(|c| c.set(drop));
+}
+
+fn drop_one_file() -> bool {
+    #[cfg(test)]
+    {
+        DROP_ONE_FOR_TEST.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Makes every move on this test's thread take the across-drives path, and
+/// stands in for the free space of the destination drive.
+#[cfg(test)]
+pub(crate) fn set_across_for_test(force: bool, space: Option<u64>) {
+    FORCE_ACROSS.with(|c| c.set(force));
+    SPACE_FOR_TEST.with(|c| c.set(space));
+}
+
+fn forced_across() -> bool {
+    #[cfg(test)]
+    {
+        FORCE_ACROSS.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn available_space(dir: &Path) -> std::io::Result<u64> {
+    #[cfg(test)]
+    if let Some(space) = SPACE_FOR_TEST.with(|c| c.get()) {
+        return Ok(space);
+    }
+    fs4::available_space(dir)
+}
+
+/// Room kept free on the destination drive beyond the pack itself.
+const COPY_HEADROOM: u64 = 256 << 20;
+
+/// Every file under `dir` with its size, relative to `dir`, and every folder;
+/// a link anywhere is refused (the launcher never copies through one).
+fn tree_of(dir: &Path) -> std::result::Result<(Vec<(PathBuf, u64)>, Vec<PathBuf>), String> {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let here = dir.join(&rel);
+        let entries = std::fs::read_dir(&here).map_err(|e| format!("{} could not be read: {e}", here.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{} could not be read: {e}", here.display()))?;
+            let kind = entry.file_type().map_err(|e| format!("{} could not be read: {e}", entry.path().display()))?;
+            let child = rel.join(entry.file_name());
+            if kind.is_symlink() {
+                return Err(format!("{} is a link", entry.path().display()));
+            } else if kind.is_dir() {
+                dirs.push(child.clone());
+                stack.push(child);
+            } else {
+                let len = entry.metadata().map_err(|e| format!("{} could not be read: {e}", entry.path().display()))?.len();
+                files.push((child, len));
+            }
+        }
+    }
+    Ok((files, dirs))
+}
+
+/// Move a folder to another drive: check the room, copy into a temporary
+/// folder beside the destination (`.<name>.launcher-copy`), check every file
+/// arrived whole, rename it into place, then remove the source. The source is
+/// untouched until the copy is in place; a copy that fails or is interrupted
+/// is removed (a leftover from a killed run is removed first). A source that
+/// cannot be removed afterwards is renamed `launcher-kept_<name>` beside
+/// itself, so the launcher stops reading it.
+fn copy_across(from: &Path, to: &Path) -> std::result::Result<(), String> {
+    let parent = to.parent().ok_or_else(|| format!("{} has no parent folder", to.display()))?;
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = parent.join(format!(".{name}.launcher-copy"));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp).map_err(|e| format!("an earlier unfinished copy {} could not be removed: {e}", tmp.display()))?;
+    }
+    let (files, dirs) = tree_of(from)?;
+    let bytes: u64 = files.iter().map(|(_, n)| n).sum();
+    let free = available_space(parent).map_err(|e| format!("the free space of {} could not be read: {e}", parent.display()))?;
+    if free < bytes + COPY_HEADROOM {
+        return Err(format!(
+            "that drive has {:.1} GB free and the pack needs {:.1} GB",
+            free as f64 / 1e9,
+            (bytes + COPY_HEADROOM) as f64 / 1e9
+        ));
+    }
+    let copied = (|| -> std::result::Result<(), String> {
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("{} could not be made: {e}", tmp.display()))?;
+        for d in &dirs {
+            std::fs::create_dir_all(tmp.join(d)).map_err(|e| format!("{} could not be made: {e}", tmp.join(d).display()))?;
+        }
+        for (rel, _) in &files {
+            if drop_one_file() && rel == &files[0].0 {
+                continue;
+            }
+            std::fs::copy(from.join(rel), tmp.join(rel)).map_err(|e| format!("{} could not be copied: {e}", from.join(rel).display()))?;
+        }
+        // Every file whole, by size, before anything is put in place.
+        for (rel, len) in files.iter().filter(|_| !seeded("no-copy-check")) {
+            let got = std::fs::metadata(tmp.join(rel)).map(|m| m.len()).map_err(|_| format!("{} is missing from the copy", rel.display()))?;
+            if got != *len {
+                return Err(format!("{} arrived with {got} bytes of {len}", rel.display()));
+            }
+        }
+        std::fs::rename(&tmp, to).map_err(|e| format!("the copy could not be put in place: {e}"))
+    })();
+    if let Err(why) = copied {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(why);
+    }
+    if let Err(e) = std::fs::remove_dir_all(from) {
+        let kept = from.with_file_name(format!("launcher-kept_{}", from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        tracing::warn!("textures: the old copy {} could not be removed ({e}); renamed to {}", from.display(), kept.display());
+        let _ = std::fs::rename(from, &kept);
+    }
+    Ok(())
 }
 
 /// What to apply.
@@ -1200,11 +1486,11 @@ pub fn pack_folder_name(pack: &str, version: &str) -> Result<String> {
     Ok(name)
 }
 
-/// `<emulator data>/textures/<serial>/replacements`: where the composed pack
-/// folder goes. `emulator_data` is the folder PenguinScreen2 calls its data
-/// root (`<-datapath>/PenguinScreen2`).
+/// `<serial textures folder>/replacements` ([`serial_textures_dir`]): where
+/// the pack folders are. `emulator_data` is the launcher's emulator data root
+/// (`<-datapath>/PenguinScreen2`).
 pub fn replacements_dir(emulator_data: &Path, serial: &str) -> PathBuf {
-    emulator_data.join("textures").join(serial).join("replacements")
+    serial_textures_dir(emulator_data, serial).join("replacements")
 }
 
 

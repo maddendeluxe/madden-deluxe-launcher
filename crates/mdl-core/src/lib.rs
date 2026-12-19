@@ -71,6 +71,7 @@ pub mod launcher_update;
 pub mod ps2_release;
 pub mod texture_downloader;
 pub mod platform;
+pub mod player_ps2;
 pub mod runtime;
 pub mod session;
 pub mod settings_law;
@@ -101,6 +102,8 @@ mod m09_version_gate_tests;
 mod m09_bind_check_tests;
 #[cfg(all(test, unix))]
 mod m09_padsreset_tests;
+#[cfg(all(test, unix))]
+mod m09_own_folder_tests;
 
 pub use platform::{
     DataDir, Error, ExitKind, FileOps, Paths, Platform, ProcessHost, Result, CURRENT_PLATFORM,

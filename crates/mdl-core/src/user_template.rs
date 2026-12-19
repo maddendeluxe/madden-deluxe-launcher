@@ -44,6 +44,39 @@ pub fn penguinscreen2_texture_settings() -> crate::ini::Overlay {
     o
 }
 
+/// The `[Folders] Textures` value the launcher's own settings file needs so
+/// its PenguinScreen2 reads the textures folder in use (`textures`, the
+/// player's own PenguinScreen2 textures folder once the pack lives there):
+/// the absolute folder when it is not the launcher's own `textures`; plain
+/// `textures` back when it is and the file names another folder; `None` when
+/// the file already says the right thing. On Windows the folder is written
+/// plain (`C:\...`), as `[Folders] Bios` is.
+pub fn penguinscreen2_textures_folder(emulator_data: &Path, in_use: &Path, current: Option<&str>) -> Option<String> {
+    let own = emulator_data.join("textures");
+    let current = current.map(str::trim).filter(|c| !c.is_empty());
+    if in_use == own {
+        return match current {
+            None | Some("textures") => None,
+            Some(_) => Some("textures".to_string()),
+        };
+    }
+    let plain = crate::first_run_ps2::canonical_plain(in_use).unwrap_or_else(|_| in_use.to_path_buf());
+    let value = plain.to_string_lossy().into_owned();
+    if current == Some(value.as_str()) {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// The overlay that sets `[Folders] Textures` to `value`
+/// ([`penguinscreen2_textures_folder`]).
+pub fn penguinscreen2_textures_folder_setting(value: String) -> crate::ini::Overlay {
+    let mut o = crate::ini::Overlay::new();
+    o.entry("Folders".to_string()).or_default().insert("Textures".into(), value);
+    o
+}
+
 #[cfg(test)]
 mod penguinscreen2_settings_tests {
     use super::*;
