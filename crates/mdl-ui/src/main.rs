@@ -240,6 +240,7 @@ fn main() {
             madden::m09_cheats,
             madden::m09_cheats_apply,
             madden::m09_texture_folder,
+            madden::m09_own_ps2_folder,
             madden::m09_texture_downloader,
             madden::m09_pick,
             madden::m09_open_folder,

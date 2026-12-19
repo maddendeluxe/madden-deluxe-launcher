@@ -92,6 +92,16 @@ pub struct StateView {
     pads: Vec<PadView>,
     pad_note: Option<String>,
     texture_folder: Option<String>,
+    /// The player's own PenguinScreen2 folder the launcher uses (chosen in
+    /// Settings, else the usual one), and whether it was chosen.
+    own_ps2_folder: Option<String>,
+    own_ps2_chosen: bool,
+    /// Set while the texture pack is not yet in the player's own PenguinScreen2
+    /// folder: why it has not moved (the last attempt's sentence), or that it
+    /// moves at the next Play.
+    pack_waiting_note: Option<String>,
+    /// The next Play moves the pack first (it may take a minute across drives).
+    pack_move_pending: bool,
     mods: Vec<ModView>,
     mods_note: Option<String>,
     /// The folders version prunes set aside, read only.
@@ -212,6 +222,10 @@ fn state(p: &Platform) -> Result<StateView, String> {
         pads,
         pad_note,
         texture_folder: settings.texture_install_dir.as_ref().map(|p| p.display().to_string()),
+        own_ps2_folder: mdl_core::player_ps2::own_data_root(&managed.join("PenguinScreen2")).map(|p| p.display().to_string()),
+        own_ps2_chosen: mdl_core::player_ps2::read_chosen(&managed.join("PenguinScreen2")).folder.is_some(),
+        pack_waiting_note: pack_waiting_note(&managed.join("PenguinScreen2")),
+        pack_move_pending: mdl_core::player_ps2::pack_waiting(&managed.join("PenguinScreen2"), PROFILE.game_id).is_some(),
         mods,
         mods_note,
         kept_mods: kept_mods(p, &settings),
@@ -262,14 +276,29 @@ fn mod_switches_in(emulator_data: &Path, settings: &mdl_core::settings::Settings
     }
 }
 
-/// The `textures/<serial>/` folders a texture downloader may have installed
-/// into: the launcher's own PenguinScreen2 textures folder and the texture
-/// folder the settings name.
-fn texture_serial_dirs(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<PathBuf> {
+/// The launcher's own copy of the emulator's `textures/<serial>/` folder, and
+/// the one in use when that is another (the player's own PenguinScreen2
+/// folder, where the pack lives once moved).
+fn managed_serial_dirs(p: &Platform) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(managed) = mdl_core::session::managed_penguinscreen2_dir(p) {
-        dirs.push(managed.join("PenguinScreen2").join("textures").join(PROFILE.game_id));
+        let emulator_data = managed.join("PenguinScreen2");
+        let own = mdl_core::mods::penguinscreen2::launcher_serial_textures_dir(&emulator_data, PROFILE.game_id);
+        let in_use = mdl_core::mods::penguinscreen2::serial_textures_dir(&emulator_data, PROFILE.game_id);
+        dirs.push(own.clone());
+        if in_use != own {
+            dirs.push(in_use);
+        }
     }
+    dirs
+}
+
+/// The `textures/<serial>/` folders a texture downloader may have installed
+/// into: the launcher's own PenguinScreen2 textures folder, the one in use
+/// (the player's own PenguinScreen2 folder) and the texture folder the
+/// settings name.
+fn texture_serial_dirs(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<PathBuf> {
+    let mut dirs = managed_serial_dirs(p);
     if let Some(installed) = &settings.texture_install_dir {
         dirs.push(installed.join(PROFILE.game_id));
     }
@@ -458,10 +487,7 @@ pub const KEPT_PREFIX: &str = "launcher-kept_";
 /// textures folder (where a prune puts them) and in the texture folder the
 /// settings name, when that is another folder.
 fn kept_mods(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<KeptModsView> {
-    let mut serial_dirs = Vec::new();
-    if let Ok(managed) = mdl_core::session::managed_penguinscreen2_dir(p) {
-        serial_dirs.push(managed.join("PenguinScreen2").join("textures").join(PROFILE.game_id));
-    }
+    let mut serial_dirs = managed_serial_dirs(p);
     if let Some(installed) = &settings.texture_install_dir {
         serial_dirs.push(installed.join(PROFILE.game_id));
     }
@@ -957,6 +983,36 @@ pub async fn m09_texture_folder(path: String) -> Result<StateView, String> {
     .await
 }
 
+/// The sentence for a texture pack that is not yet in the player's own
+/// PenguinScreen2 folder: the last move's problem when there was one, else
+/// that it moves at the next Play. `None` when it is in place.
+fn pack_waiting_note(emulator_data: &Path) -> Option<String> {
+    let (now, wanted) = mdl_core::player_ps2::pack_waiting(emulator_data, PROFILE.game_id)?;
+    Some(match mdl_core::player_ps2::read_chosen(emulator_data).move_problem {
+        Some(problem) => problem,
+        None => format!(
+            "The texture pack is in {}. It moves to your PenguinScreen2 folder {} the next time you press Play, so \
+             PenguinScreen2 opened on its own finds it too.",
+            now.display(),
+            wanted.display()
+        ),
+    })
+}
+
+/// "Your PenguinScreen2 folder" in Settings: the folder the player's own
+/// PenguinScreen2 keeps its data in, when it is not the usual one (a portable
+/// copy, the Flatpak). `None` goes back to the usual folder. A folder without
+/// `inis/PenguinScreen2.ini` is refused. The pack moves there at the next Play.
+#[tauri::command]
+pub async fn m09_own_ps2_folder(path: Option<String>) -> Result<String, String> {
+    blocking(move |p| {
+        let emulator_data = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?.join("PenguinScreen2");
+        let folder = path.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(PathBuf::from);
+        mdl_core::player_ps2::choose(&emulator_data, folder.as_deref(), PROFILE.game_id).map_err(s)
+    })
+    .await
+}
+
 /// The "Texture downloader" button: fetch the downloader's newest release
 /// from its own GitHub releases (GitHub's sha256 digest checked, each version
 /// kept in its own folder, the older one retired only once the new one is in
@@ -993,7 +1049,11 @@ pub async fn m09_texture_downloader() -> Result<String, String> {
         let takes = mdl_core::texture_downloader::takes_request(&ready.installed).map_err(s)?;
         let settings = load_settings(p)?;
         let version = playing(p, &open_flow(p)?.summary(), &settings)?.0;
-        let textures = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?.join("PenguinScreen2").join("textures");
+        // The textures folder in use: the player's own PenguinScreen2 folder,
+        // or the launcher's own while a pack installed before still sits there
+        // (the next Play moves it; the downloader then finds it moved).
+        let emulator_data = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?.join("PenguinScreen2");
+        let textures = mdl_core::mods::penguinscreen2::textures_root_in_use(&emulator_data, PROFILE.game_id);
         // Which texture release a version takes depends on whether it is the
         // newest Deluxe version, which only the team's update chain says.
         let newest = match (takes && version.is_some(), PROFILE.update_chain_url) {
@@ -1042,6 +1102,7 @@ pub async fn m09_pick(kind: String) -> Result<Option<String>, String> {
         "emulator" => d.set_title(format!("Choose {}", mdl_core::runtime::PENGUINSCREEN2_TO_CHOOSE)).pick_file().await,
         "stock" => d.set_title("Choose your stock Madden NFL 09 disc image").add_filter("Disc image", &["iso"]).pick_file().await,
         "bios" | "cards" | "textures" => d.set_title("Choose a folder").pick_folder().await,
+        "ps2folder" => d.set_title("Choose your PenguinScreen2 folder (it holds inis)").pick_folder().await,
         _ => return Err("Unknown choice.".into()),
     };
     Ok(picked.map(|f| f.path().display().to_string()))
