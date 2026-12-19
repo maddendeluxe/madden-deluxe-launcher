@@ -8,7 +8,8 @@
 //! - `no-own-conversion`: no conversion file in the player's folder;
 //! - `chosen-ignored`: the folder chosen in Settings is ignored (the usual one is used);
 //! - `no-cross-copy`: a pack on another drive is never copied across;
-//! - `no-copy-check`: the copy is put in place without checking every file arrived.
+//! - `no-copy-check`: the copy is put in place without checking every file arrived;
+//! - `spelling-differs`: one folder written two ways counts as two folders.
 
 use std::path::{Path, PathBuf};
 
@@ -413,4 +414,41 @@ fn a_copy_left_by_a_killed_run_is_cleared_first() {
     assert!(pack::move_to_own_folder(&f.emu, SERIAL).unwrap().contains("copied"));
     assert!(!stale.exists());
     assert!(!f.own.join("textures").join(SERIAL).join("half.png").exists(), "the stale half copy never mixes in");
+}
+
+#[test]
+fn one_folder_written_two_ways_is_one_folder_and_nothing_waits_to_move() {
+    let f = folders();
+    let t = tempfile::tempdir().unwrap();
+    let portable = portable_folder(t.path());
+    let real = std::fs::canonicalize(&portable).unwrap();
+    // The pack already in the chosen folder, and a record that names that folder in
+    // another spelling (as the long \\?\ form was kept on Windows before).
+    install_pack(&real.join("textures").join(SERIAL));
+    // A second path to the same folder (a link): Path equality alone calls these
+    // two folders, as it did the long and the plain Windows forms.
+    let other_spelling = t.path().join("PenguinScreen2-link");
+    std::os::unix::fs::symlink(&real, &other_spelling).unwrap();
+    assert_ne!(other_spelling, real, "two spellings");
+    std::fs::write(
+        f.emu.parent().unwrap().join(crate::player_ps2::CHOSEN_FILE),
+        format!("{{\"folder\": {:?}}}", other_spelling.to_string_lossy()),
+    )
+    .unwrap();
+    let note = crate::player_ps2::choose(&f.emu, Some(&portable), SERIAL).unwrap();
+    assert!(note.contains("already"), "{note}");
+    let record = crate::player_ps2::read_chosen(&f.emu);
+    assert_eq!(record.previous, None, "nothing waits to move");
+    assert_eq!(crate::player_ps2::pack_waiting(&f.emu, SERIAL), None);
+    // A record that already carries the same folder as an earlier one is cleared.
+    std::fs::write(
+        f.emu.parent().unwrap().join(crate::player_ps2::CHOSEN_FILE),
+        format!("{{\"folder\": {:?}, \"previous\": {:?}}}", real.to_string_lossy(), other_spelling.to_string_lossy()),
+    )
+    .unwrap();
+    crate::player_ps2::choose(&f.emu, Some(&portable), SERIAL).unwrap();
+    assert_eq!(crate::player_ps2::read_chosen(&f.emu).previous, None);
+    // And the move finds nothing to do (no stale "already holds" problem).
+    assert_eq!(pack::move_to_own_folder(&f.emu, SERIAL), None);
+    assert_eq!(crate::player_ps2::read_chosen(&f.emu).move_problem, None);
 }

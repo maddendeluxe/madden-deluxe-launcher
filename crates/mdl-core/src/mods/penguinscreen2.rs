@@ -324,7 +324,7 @@ fn move_to_own_folder_inner(emulator_data: &Path, serial: &str) -> Option<(bool,
         }
     };
     let to = crate::player_ps2::own_textures_root(emulator_data)?.join(serial);
-    if from == to {
+    if crate::player_ps2::same_folder(&from, &to) {
         if from_previous {
             let _ = crate::player_ps2::clear_previous(emulator_data);
         }

@@ -131,7 +131,7 @@ pub fn previous_data_root(emulator_data: &Path) -> Option<PathBuf> {
 pub const NO_LAUNCHER_FOLDER: &str = "The launcher's own PenguinScreen2 folder could not be found, so your choice was not kept.";
 
 /// Said when the folder chosen is not a PenguinScreen2 data folder.
-pub const NOT_A_PENGUINSCREEN2_FOLDER: &str = "That folder is not a PenguinScreen2 data folder: it has no inis folder holding PenguinScreen2.ini. Choose the folder named PenguinScreen2 that holds your PenguinScreen2 settings (for a portable copy, the one beside its program), after opening PenguinScreen2 there once.";
+pub const NOT_A_PENGUINSCREEN2_FOLDER: &str = "That folder is not a PenguinScreen2 data folder: it has no inis folder holding PenguinScreen2.ini. Choose the folder that holds your PenguinScreen2 settings, the one with an inis folder in it (for a portable copy, its own folder or the PenguinScreen2 folder beside it), after opening PenguinScreen2 there once.";
 
 /// Said when the folder chosen is the launcher's own copy of the emulator folder.
 pub const IS_THE_LAUNCHERS_OWN_COPY: &str = "That folder is the launcher's own copy of PenguinScreen2's folder, not yours. Choose the folder your own PenguinScreen2 uses.";
@@ -146,11 +146,13 @@ pub const IS_THE_LAUNCHERS_OWN_COPY: &str = "That folder is the launcher's own c
 pub fn choose(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crate::Result<String> {
     let chosen = match folder {
         Some(f) => {
-            let real = std::fs::canonicalize(f).map_err(|_| crate::Error::player(NOT_A_PENGUINSCREEN2_FOLDER))?;
+            // The plain form on Windows (C:\..., not the long \\?\ form): it is shown to the
+            // player and compared with the launcher's own folder in the same form.
+            let real = crate::first_run_ps2::canonical_plain(f).map_err(|_| crate::Error::player(NOT_A_PENGUINSCREEN2_FOLDER))?;
             if !real.join("inis").join("PenguinScreen2.ini").is_file() {
                 return Err(crate::Error::player(NOT_A_PENGUINSCREEN2_FOLDER));
             }
-            let copy = emulator_data.parent().and_then(|p| std::fs::canonicalize(p).ok());
+            let copy = emulator_data.parent().and_then(|p| crate::first_run_ps2::canonical_plain(p).ok());
             if copy.is_some_and(|c| real.starts_with(&c)) {
                 return Err(crate::Error::player(IS_THE_LAUNCHERS_OWN_COPY));
             }
@@ -161,7 +163,12 @@ pub fn choose(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crat
     let mut record = read_chosen(emulator_data);
     let now = record.folder.clone().or_else(usual_data_root);
     let next = chosen.clone().or_else(usual_data_root);
-    if now == next {
+    if same_folder_opt(now.as_deref(), next.as_deref()) {
+        // Also forget an earlier folder that is this same folder in another
+        // spelling (a record kept in Windows' long \\?\ form before).
+        if record.previous.as_deref().is_some_and(|p| next.as_deref().is_some_and(|n| same_folder(p, n))) {
+            record.previous = None;
+        }
         record.folder = chosen;
         write_chosen(emulator_data, &record)?;
         return Ok("That is already the PenguinScreen2 folder the launcher uses.".to_string());
@@ -173,7 +180,7 @@ pub fn choose(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crat
         Some(prev) if holds(&prev) => Some(prev),
         _ => now.clone().filter(|n| holds(n)),
     };
-    record.previous = pack_at.filter(|p| Some(p) != next.as_ref());
+    record.previous = pack_at.filter(|p| !next.as_deref().is_some_and(|n| same_folder(p, n)));
     record.folder = chosen;
     write_chosen(emulator_data, &record)?;
     // The launcher's own conversion files leave the folder no longer in use
@@ -212,7 +219,7 @@ pub fn set_move_problem(emulator_data: &Path, problem: Option<String>) -> crate:
 pub fn pack_waiting(emulator_data: &Path, serial: &str) -> Option<(PathBuf, PathBuf)> {
     let wanted = own_textures_root(emulator_data)?.join(serial);
     let now = crate::mods::penguinscreen2::serial_textures_dir(emulator_data, serial);
-    (now != wanted && holds_anything(&now)).then_some((now, wanted))
+    (!same_folder(&now, &wanted) && holds_anything(&now)).then_some((now, wanted))
 }
 
 /// Forget the earlier folder once the pack has moved from it.
@@ -222,6 +229,27 @@ pub fn clear_previous(emulator_data: &Path) -> crate::Result<()> {
         write_chosen(emulator_data, &record)?;
     }
     Ok(())
+}
+
+/// Whether two paths name one folder: compared in their resolved form when
+/// both exist (so `\\?\V:\x` and `V:\x`, or a link and its target, are one
+/// folder), else as written.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    if crate::mods::penguinscreen2::seeded("spelling-differs") {
+        return a == b;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+fn same_folder_opt(a: Option<&Path>, b: Option<&Path>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_folder(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Whether a folder exists and holds anything.
