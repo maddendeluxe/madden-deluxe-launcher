@@ -1,0 +1,197 @@
+name: Build
+
+# Tests the launcher and builds everything a release carries: the Linux AppImage, the Windows installer and one
+# SHA256SUMS, under the file names the launcher's own update check looks for (crates/mdl-core/src/launcher_update.rs).
+#
+# - Every push to main and every pull request: the tests run and the three files are built and kept as the
+#   "release-files" artifact.
+# - A tag v<version> (plain numbers, for example v1.0.0): the same, and the three files are also attached to a DRAFT
+#   GitHub release for that tag. A maintainer reads it over and publishes it; nothing is published by this workflow.
+#   The launcher finds a published release whether or not it is marked pre-release.
+#
+# The Windows programs are cross-built on Linux for x86_64-pc-windows-gnu, the build this launcher has been tested
+# with; the Windows job only wraps them in the installer (Inno Setup).
+#
+# Permissions: read-only everywhere except the draft-release job, which runs only for a version tag. No secrets are
+# used. Every action is pinned to a commit.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Tests, AppImage and Windows programs
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: The version being built
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          fi
+          case "$version" in *[!0-9.]*|"") echo "version '$version' is not plain numbers like 1.0.0" >&2; exit 1 ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building $version"
+
+      # The package list of installer/linux/Containerfile, plus the Windows cross compiler.
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates git pkg-config file \
+            libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev xdelta3 \
+            cmake ninja-build liblzma-dev squashfs-tools xdg-utils \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 unzip
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # the stable branch
+        # Pinned to the Rust the launcher's tests and Windows builds were run with. Rust 1.100 keeps build folders in a
+        # new layout (target/<triple>/release/build/<crate>/<hash>/out), and tauri-build 2.6.3 finds the target folder
+        # by going three folders up from OUT_DIR: with the new layout it lands in .../build and its windows-gnu step
+        # (copying WebView2Loader.dll) fails with "No such file or directory".
+        with:
+          toolchain: "1.98.1"
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: The page calls each command with the arguments it takes
+        run: node Tools/check-page-call-args.mjs
+
+      - name: Linux AppImage
+        run: bash installer/linux/package.sh "${{ steps.version.outputs.version }}" out/linux
+
+      - name: Windows programs (cross-built)
+        env:
+          MDL_BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-gnu -p mdl-cli -p mdl-ui
+          mkdir -p out/windows/bin out/windows/sdl3
+          t=target/x86_64-pc-windows-gnu/release
+          cp "$t/mdl-launcher.exe" "$t/mdlctl.exe" out/windows/bin/
+          # The licence texts of the Rust crates in those programs; build.ps1 puts them in the installer.
+          bash installer/third-party-licences.sh x86_64-pc-windows-gnu out/windows/bin/THIRD-PARTY-RUST.txt
+          # A windows-gnu build loads the WebView2 loader from beside the program.
+          loader="$(find "$t/build" -path '*x64/WebView2Loader.dll' | head -1)"
+          test -n "$loader" && cp "$loader" out/windows/bin/
+          bash installer/sdl3/build-sdl3.sh --windows out/windows/sdl3
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-appimage
+          path: out/linux/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-programs
+          path: out/windows/
+          if-no-files-found: error
+
+  windows:
+    name: Windows installer
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-programs
+          path: out/windows
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 6 was not found after installing it" }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          .\installer\windows\fetch-xdelta3.ps1
+          .\installer\windows\build.ps1 -Version "${{ needs.linux.outputs.version }}" `
+            -Binaries out\windows\bin -Sdl3Dir out\windows\sdl3
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-installer
+          path: dist/
+          if-no-files-found: error
+
+  release-files:
+    name: Release files
+    needs: [linux, windows]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-appimage
+          path: in/linux
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-installer
+          path: in/windows
+
+      - name: Name the files and write SHA256SUMS
+        run: |
+          v="${{ needs.linux.outputs.version }}"
+          python3 installer/make-release.py --version "$v" \
+            --windows "in/windows/Madden-09-Deluxe-Launcher-Setup-$v.exe" \
+            --linux "in/linux/Madden-09-Deluxe-Launcher-$v-x86_64.AppImage" \
+            --out release
+          ( cd release && sha256sum -c SHA256SUMS )
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+
+  # The one job that may write to the repository, and only for a version tag: it attaches the three files to a
+  # DRAFT release. Publishing the draft is a maintainer's step.
+  draft-release:
+    name: Draft release (version tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release-files
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-files
+          path: release
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          draft: true
+          files: release/*
