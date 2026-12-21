@@ -29,8 +29,6 @@
       <p id="play-textures-note" class="note"></p>
     </section>
     <section id="settings" class="panel" hidden>
-      <h2>Texture pack folder</h2>
-      <div class="row"><button id="textures-folder" type="button">Choose the texture pack folder</button><span id="textures-path" class="muted"></span></div>
       <h2>Your PenguinScreen2 folder</h2>
       <p class="muted">The texture pack and the Deluxe version's PenguinScreen2 file go in your own PenguinScreen2 folder, so PenguinScreen2 opened on its own plays Deluxe with its textures too. If your PenguinScreen2 is a portable copy or the Flatpak, choose the folder that holds its settings, the one with an inis folder in it.</p>
       <div class="row"><button id="own-ps2-folder" type="button">Choose your PenguinScreen2 folder</button><button id="own-ps2-usual" type="button">Use the usual folder</button></div>
@@ -39,6 +37,11 @@
       <p id="own-ps2-move" class="note"></p>
       <h2>Texture downloader</h2>
       <p class="muted">The Madden Deluxe team's texture downloader installs the texture pack. The launcher fetches its newest release from GitHub, checks it against GitHub's own digest, and opens it. A downloader release built from the team's current code opens already pointed at the launcher's folder and your Deluxe version; an older release opens as it always does.</p>
+      <div class="row"><span>The texture pack goes in</span><span id="pack-folder-path" class="muted"></span></div>
+      <div class="row"><button id="pack-folder" type="button">Change folder</button><button id="pack-folder-theirs" type="button">Use my PenguinScreen2's folder</button></div>
+      <p id="pack-folder-warn" class="note"></p>
+      <p id="pack-layout-note" class="note"></p>
+      <p id="pack-folder-note" class="note" role="status"></p>
       <div class="row"><button id="downloader" class="primary" type="button">Texture downloader</button><span id="downloader-note" class="note" role="status"></span></div>
       <h2>Launcher</h2>
       <p class="muted">The launcher can update itself from its own releases on GitHub: it downloads the new version, checks it against the release's checksums, and puts it in place. Your saves, settings and Deluxe versions are not touched.</p>

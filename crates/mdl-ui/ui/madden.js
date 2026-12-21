@@ -173,10 +173,13 @@ function draw() {
   $("title").textContent = TITLES[page]; $("step").textContent = "";
   if (page === "play" && document.activeElement === document.body) $("play-button").focus();
   $("version").textContent = "Version " + (s.deluxe_version || "?") + " · " + (s.deluxe_image || "");
+  // A mod that is turned on but is not in the installed pack is listed too,
+  // so it can be seen and turned off; Play skips it.
   const mods = $("mods"); mods.replaceChildren(...s.mods.map((m) => {
     const sw = el("button", { type: "button", class: "switch" + (m.on ? " on" : ""), "aria-pressed": String(m.on), "data-mod": m.name }, m.on ? "On" : "Off");
     sw.addEventListener("click", () => run("m09_set_mod", { name: m.name, on: !m.on }, sw));
-    return el("div", { class: "mod" }, el("span", {}, m.name), sw);
+    const name = m.missing ? el("span", {}, m.name, " ", el("span", { class: "muted" }, "(not in the installed pack, so it is not applied)")) : el("span", {}, m.name);
+    return el("div", { class: "mod" }, name, sw);
   }));
   $("mods-note").textContent = s.mods_note || "";
   // The folders version prunes set aside: read only, each can be opened.
@@ -187,11 +190,16 @@ function draw() {
     const what = k.files + (k.files === 1 ? " file, " : " files, ") + size(k.bytes);
     return el("div", { class: "mod" }, el("span", {}, k.name, " ", el("span", { class: "muted" }, "(" + what + ")")), open);
   }) : [el("p", { class: "muted" }, "None")]));
-  $("textures-path").textContent = s.texture_folder || "not set";
   $("own-ps2-path").textContent = (s.own_ps2_folder || "not known") + (s.own_ps2_chosen ? " (chosen)" : " (the usual folder)");
   $("own-ps2-usual").hidden = !s.own_ps2_chosen;
   $("own-ps2-move").textContent = s.pack_waiting_note || "";
   $("play-textures-note").textContent = s.pack_waiting_note || "";
+  // The pack's folder beside the downloader: where it comes from, and a
+  // sentence when PenguinScreen2 opened on its own does not look there.
+  $("pack-folder-path").textContent = (s.pack_folder || "not known") + " (" + s.pack_folder_from + ")";
+  $("pack-folder-theirs").hidden = !s.pack_folder_chosen;
+  $("pack-folder-warn").textContent = s.pack_folder_note || "";
+  $("pack-layout-note").textContent = s.pack_layout_note || "";
   // Kept Deluxe versions: the one that plays, and Use for each other.
   $("deluxe-kept").replaceChildren(...(s.deluxe_kept || []).map((k) => {
     const use = el("button", { type: "button", title: k.disc }, k.plays ? "Plays" : "Use");
@@ -206,7 +214,11 @@ function draw() {
 // A page is drawn at once from what the window holds, then read again: the
 // texture downloader runs as its own program, so a pack it installed after
 // the window last looked shows up without restarting the launcher.
-document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => { page = b.dataset.page; draw(); refresh(); }));
+// What a folder button answered belongs to that press: it is taken away on
+// leaving the page, before a later change can make it untrue.
+document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => {
+  page = b.dataset.page; $("pack-folder-note").textContent = ""; $("own-ps2-note").textContent = ""; draw(); refresh();
+}));
 
 // Cheats: the release's cheat files for this version, each with a switch.
 // The list is read from the release (downloaded once) when the player asks.
@@ -240,7 +252,7 @@ $("cheats-load").addEventListener("click", () => loadCheats());
 $("play-button").addEventListener("click", async () => {
   const b = $("play-button");
   $("play-result").textContent = (state && state.pack_move_pending)
-    ? "Moving the texture pack to your PenguinScreen2 folder first (across drives this can take a minute), then the game starts. Close its window to come back here."
+    ? "Moving the texture pack to " + (state.pack_folder_chosen ? "the folder you chose" : "your PenguinScreen2 folder") + " first (across drives this can take a minute), then the game starts. Close its window to come back here."
     : "The game is running. Close its window to come back here.";
   const r = await run("m09_play", {}, b); $("play-result").textContent = r || "";
   refresh();
@@ -253,11 +265,18 @@ $("own-ps2-folder").addEventListener("click", async () => {
 $("own-ps2-usual").addEventListener("click", async () => {
   const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); $("own-ps2-note").textContent = r || ""; refresh();
 });
+$("pack-folder").addEventListener("click", async () => {
+  const p = await invoke("m09_pick", { kind: "packfolder" });
+  if (!p) return;
+  const r = await run("m09_pack_folder", { path: p }, $("pack-folder")); $("pack-folder-note").textContent = r || ""; refresh();
+});
+$("pack-folder-theirs").addEventListener("click", async () => {
+  const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); $("pack-folder-note").textContent = r || ""; refresh();
+});
 $("downloader").addEventListener("click", async () => {
   const b = $("downloader"); $("downloader-note").textContent = "Checking the newest release…";
   const r = await run("m09_texture_downloader", {}, b); $("downloader-note").textContent = r || ""; refresh();
 });
-$("textures-folder").addEventListener("click", async () => { const p = await invoke("m09_pick", { kind: "textures" }); if (p) run("m09_texture_folder", { path: p }); });
 document.querySelectorAll("[data-folder]").forEach((b) => b.addEventListener("click", () => run("m09_open_folder", { which: b.dataset.folder })));
 $("site").addEventListener("click", (e) => { e.preventDefault(); run("m09_open_site", { url: "https://github.com/maddendeluxe/madden09deluxe" }); });
 // The launcher's own update: a check (also once at start, quietly), then a

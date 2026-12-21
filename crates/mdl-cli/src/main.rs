@@ -107,10 +107,9 @@ enum TexturesCommand {
     /// Remember which JSGME mods are on, where the mods folder is, which
     /// texture pack a version uses, and where the downloader program is.
     Use {
-        /// The folder the downloader installed into (it holds SLUS-21770/MODS).
-        #[arg(long)]
-        from: Option<PathBuf>,
-        /// The JSGME MODS/ folder itself.
+        /// The JSGME MODS/ folder itself, in place of the one beside the pack
+        /// in use. The mods there are applied to that pack whatever version
+        /// they were made for.
         #[arg(long)]
         mods_dir: Option<PathBuf>,
         /// A JSGME mod to turn on, by its folder name in MODS/. Repeat for more.
@@ -135,6 +134,15 @@ enum TexturesCommand {
         path: Option<PathBuf>,
         #[arg(long, conflicts_with = "path")]
         usual: bool,
+    },
+    /// The textures folder the texture pack goes in, in place of your
+    /// PenguinScreen2's own (the downloader installs there, Play loads from
+    /// there); --theirs goes back to your PenguinScreen2's own; neither shows
+    /// the one in use.
+    PackFolder {
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        theirs: bool,
     },
     /// List the JSGME mods of a version's pack.
     Mods {
@@ -655,10 +663,7 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
     let profile_for = |game: &str| mdl_core::game_profile::by_id(game).filter(|p| p.emulator == mdl_core::game_profile::Emulator::PenguinScreen2);
     let emulator_data = || -> mdl_core::Result<PathBuf> { Ok(mdl_core::session::managed_penguinscreen2_dir(platform)?.join("PenguinScreen2")) };
     match what {
-        TexturesCommand::Use { from, mods_dir, mods, no_mods, packs, downloader } => {
-            if let Some(f) = from {
-                settings.texture_install_dir = Some(std::fs::canonicalize(&f).map_err(|source| mdl_core::Error::Io { path: f.clone(), source })?);
-            }
+        TexturesCommand::Use { mods_dir, mods, no_mods, packs, downloader } => {
             if let Some(d) = mods_dir {
                 settings.texture_mods_dir = Some(std::fs::canonicalize(&d).map_err(|source| mdl_core::Error::Io { path: d.clone(), source })?);
             }
@@ -704,6 +709,21 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
                 None => println!("PenguinScreen2 folder  not known"),
             }
             if let Some(prev) = chosen.previous {
+                println!("The texture pack is still in {} and moves at the next Play.", prev.display());
+            }
+            Ok(OK)
+        }
+        TexturesCommand::PackFolder { path, theirs } => {
+            let emu = emulator_data()?;
+            if path.is_some() || theirs {
+                println!("{}", mdl_core::player_ps2::choose_textures(&emu, path.as_deref(), "SLUS-21770")?);
+            }
+            let chosen = mdl_core::player_ps2::textures_chosen(&emu);
+            match mdl_core::player_ps2::own_textures_root(&emu) {
+                Some(f) => println!("Texture pack folder  {}{}", f.display(), if chosen { " (chosen)" } else { " (your PenguinScreen2's own)" }),
+                None => println!("Texture pack folder  not known"),
+            }
+            if let Some((prev, _)) = mdl_core::player_ps2::previous_pack_dir(&emu, "SLUS-21770") {
                 println!("The texture pack is still in {} and moves at the next Play.", prev.display());
             }
             Ok(OK)

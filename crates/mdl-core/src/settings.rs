@@ -83,15 +83,14 @@ pub struct Settings {
     /// its own program (a PlayStation 2 game's textures come from it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_downloader: Option<PathBuf>,
-    /// The folder the texture downloader installed the pack into: the one
-    /// holding `<serial>/replacements` and `<serial>/MODS`. Only read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub texture_install_dir: Option<PathBuf>,
-    /// The JSGME mods from that folder's `MODS/` the player turned on, by name.
+    /// The JSGME mods the player turned on, by the name of each mod's folder
+    /// in the pack's `MODS/` folder
+    /// ([`crate::mods::penguinscreen2::mods_root`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texture_mods: Vec<String>,
-    /// The JSGME `MODS/` folder. Unset: `<texture_install_dir>/<serial>/MODS`
-    /// when that is set, else `textures/<serial>/MODS` in the emulator's data.
+    /// The JSGME `MODS/` folder, named outright (`mdlctl textures use
+    /// --mods-dir`; the window never sets it). Unset: the one the texture
+    /// downloader keeps beside the pack in use, `<serial>/<pack base>/MODS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_mods_dir: Option<PathBuf>,
     /// Which texture pack (by base name) each kept Deluxe version uses, by
@@ -139,7 +138,6 @@ impl Default for Settings {
             game_path: None,
             user_dir: None,
             texture_downloader: None,
-            texture_install_dir: None,
             texture_mods: Vec::new(),
             texture_mods_dir: None,
             texture_packs: Default::default(),
@@ -384,10 +382,10 @@ mod tests {
             drop(held);
         });
         let mut changed = Settings::default();
-        changed.texture_install_dir = Some(dir.path().join("textures"));
+        changed.texture_mods_dir = Some(dir.path().join("textures"));
         changed.save(&path).expect("the save waits for the holder within the retry");
         holder.join().unwrap();
-        assert_eq!(Settings::load(&path).unwrap().texture_install_dir, Some(dir.path().join("textures")));
+        assert_eq!(Settings::load(&path).unwrap().texture_mods_dir, Some(dir.path().join("textures")));
     }
 
     #[test]

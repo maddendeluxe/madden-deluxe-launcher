@@ -47,6 +47,10 @@ pub struct PadView {
 pub struct ModView {
     name: String,
     on: bool,
+    /// Turned on, but the installed pack's mods folder has no mod of this
+    /// name, so Play skips it. Listed so the player can see it and turn it
+    /// off; it cannot be turned on.
+    missing: bool,
 }
 
 /// One folder a version prune set aside (`kept_versions`: a removed pack's
@@ -91,11 +95,21 @@ pub struct StateView {
     suggested_cards: Vec<String>,
     pads: Vec<PadView>,
     pad_note: Option<String>,
-    texture_folder: Option<String>,
     /// The player's own PenguinScreen2 folder the launcher uses (chosen in
     /// Settings, else the usual one), and whether it was chosen.
     own_ps2_folder: Option<String>,
     own_ps2_chosen: bool,
+    /// The textures folder the texture pack goes in (the downloader installs
+    /// there, Play loads from there), where that comes from in words, whether
+    /// the player chose it, and a sentence when PenguinScreen2 opened on its
+    /// own does not look there.
+    pack_folder: Option<String>,
+    pack_folder_from: String,
+    pack_folder_chosen: bool,
+    pack_folder_note: Option<String>,
+    /// Said when the folder in use also holds a texture pack in the layout
+    /// PCSX2 uses, which PenguinScreen2 does not load ([`old_downloader_note`]).
+    pack_layout_note: Option<String>,
     /// Set while the texture pack is not yet in the player's own PenguinScreen2
     /// folder: why it has not moved (the last attempt's sentence), or that it
     /// moves at the next Play.
@@ -184,7 +198,8 @@ fn state(p: &Platform) -> Result<StateView, String> {
     let settings = load_settings(p)?;
     let (version, image) = playing(p, &sum, &settings)?;
     let (mods, mods_note) = mod_switches(p, &settings, version.as_deref());
-    let mods_note = match (old_downloader_note(&texture_serial_dirs(p, &settings)), mods_note) {
+    let layout_note = old_downloader_note(&managed_serial_dirs(p));
+    let mods_note = match (layout_note.clone(), mods_note) {
         (Some(old), Some(note)) => Some(format!("{old} {note}")),
         (old, note) => old.or(note),
     };
@@ -195,6 +210,7 @@ fn state(p: &Platform) -> Result<StateView, String> {
         .into_iter()
         .map(|(v, disc)| DeluxeKeptView { plays: image.as_ref() == Some(&disc), version: v, disc: disc.display().to_string() })
         .collect();
+    let pack_folder = pack_folder_view(&managed.join("PenguinScreen2"));
     Ok(StateView {
         stage,
         position,
@@ -221,14 +237,18 @@ fn state(p: &Platform) -> Result<StateView, String> {
         suggested_cards: first_run_ps2::suggested_card_folders().iter().map(|p| p.display().to_string()).collect(),
         pads,
         pad_note,
-        texture_folder: settings.texture_install_dir.as_ref().map(|p| p.display().to_string()),
         own_ps2_folder: mdl_core::player_ps2::own_data_root(&managed.join("PenguinScreen2")).map(|p| p.display().to_string()),
         own_ps2_chosen: mdl_core::player_ps2::read_chosen(&managed.join("PenguinScreen2")).folder.is_some(),
+        pack_folder: Some(pack_folder.folder.display().to_string()),
+        pack_folder_from: pack_folder.from.to_string(),
+        pack_folder_chosen: pack_folder.chosen,
+        pack_folder_note: pack_folder.note,
+        pack_layout_note: layout_note,
         pack_waiting_note: pack_waiting_note(&managed.join("PenguinScreen2")),
         pack_move_pending: mdl_core::player_ps2::pack_waiting(&managed.join("PenguinScreen2"), PROFILE.game_id).is_some(),
         mods,
         mods_note,
-        kept_mods: kept_mods(p, &settings),
+        kept_mods: kept_mods(p),
         deluxe_kept,
         downloader: mdl_core::texture_downloader::installed(&mdl_core::texture_downloader::root(&data)).map(|i| i.tag),
         cards_folder: first_run_ps2::managed_cards_dir(&managed).display().to_string(),
@@ -245,9 +265,11 @@ fn load_settings(p: &Platform) -> Result<mdl_core::settings::Settings, String> {
 
 /// The JSGME texture mods the installed pack carries, each with its switch.
 /// The JSGME mods the player can switch, read where the launch reads them
-/// (`mods::penguinscreen2::mods_root`: the mods folder the settings name, else
-/// the one beside the folder the downloader installed into, else the one the
-/// downloader keeps beside this version's pack in PenguinScreen2's folder).
+/// (`mods::penguinscreen2::mods_root`: the one the downloader keeps beside
+/// this version's pack in the folder in use, unless the command line named
+/// a mods folder outright). A mod that is turned on but is not in that folder
+/// is listed too, marked missing: Play skips it, and only its row lets the
+/// player turn it off.
 fn mod_switches(p: &Platform, settings: &mdl_core::settings::Settings, version: Option<&str>) -> (Vec<ModView>, Option<String>) {
     match mdl_core::session::managed_penguinscreen2_dir(p) {
         Ok(d) => mod_switches_in(&d.join("PenguinScreen2"), settings, version),
@@ -260,25 +282,66 @@ fn mod_switches_in(emulator_data: &Path, settings: &mdl_core::settings::Settings
     use mdl_core::mods::penguinscreen2 as pack;
     let base = pack::pack_base_for(settings, version.unwrap_or_default());
     let root = pack::mods_root(settings, emulator_data, PROFILE.game_id, &base);
+    // No mods folder (the pack is not installed, or not yet): nothing is listed,
+    // and nothing turned on is called missing, since it comes back with the pack.
     if !root.is_dir() {
         return (
             Vec::new(),
             Some(format!("No texture mods folder yet ({}). Install the texture pack with the texture downloader.", root.display())),
         );
     }
-    match mdl_core::jsgme::deluxe_mod_names(&root) {
+    let (names, note) = match mdl_core::jsgme::deluxe_mod_names(&root) {
         Ok(names) if names.is_empty() => (Vec::new(), Some(format!("The mods folder {} has no mods.", root.display()))),
-        Ok(names) => (
-            names.into_iter().map(|n| ModView { on: settings.texture_mods.contains(&n), name: n }).collect(),
-            None,
-        ),
-        Err(e) => (Vec::new(), Some(e.to_string())),
+        Ok(names) => (names, None),
+        Err(e) => return (Vec::new(), Some(e.to_string())),
+    };
+    let mut mods: Vec<ModView> =
+        names.iter().map(|n| ModView { on: settings.texture_mods.contains(n), name: n.clone(), missing: false }).collect();
+    let mut missing: Vec<String> = Vec::new();
+    for name in &settings.texture_mods {
+        if !names.contains(name) && !missing.contains(name) {
+            missing.push(name.clone());
+            mods.push(ModView { name: name.clone(), on: true, missing: true });
+        }
     }
+    if missing.is_empty() {
+        return (mods, note);
+    }
+    let said = format!(
+        "Turned on, but not in the installed pack's mods folder ({}), so Play does not apply them: {}. Turn them off \
+         here, or put each mod's folder there.",
+        root.display(),
+        missing.join(", ")
+    );
+    (mods, Some(match note {
+        Some(n) => format!("{n} {said}"),
+        None => said,
+    }))
+}
+
+/// Turn a texture mod on or off in the settings. `listed` is what the Mods
+/// page shows ([`mod_switches`]): a mod of the installed pack goes either
+/// way; one that is turned on but missing from the pack can only be turned
+/// off; any other name is refused.
+fn set_mod_in(settings: &mut mdl_core::settings::Settings, listed: &[ModView], name: &str, on: bool) -> Result<(), String> {
+    let Some(row) = listed.iter().find(|m| m.name == name) else {
+        return Err(format!("There is no texture mod called {name:?} in the installed pack."));
+    };
+    if on && row.missing {
+        return Err(format!("The texture mod {name:?} is not in the installed pack's mods folder, so it cannot be turned on."));
+    }
+    settings.texture_mods.retain(|m| m != name);
+    if on {
+        settings.texture_mods.push(name.to_string());
+    }
+    Ok(())
 }
 
 /// The launcher's own copy of the emulator's `textures/<serial>/` folder, and
 /// the one in use when that is another (the player's own PenguinScreen2
-/// folder, where the pack lives once moved).
+/// folder or the textures folder they chose, where the pack lives once
+/// moved). These are the only folders the launcher reads a pack, its mods,
+/// the folders a prune set aside and another layout's copy from.
 fn managed_serial_dirs(p: &Platform) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(managed) = mdl_core::session::managed_penguinscreen2_dir(p) {
@@ -293,26 +356,17 @@ fn managed_serial_dirs(p: &Platform) -> Vec<PathBuf> {
     dirs
 }
 
-/// The `textures/<serial>/` folders a texture downloader may have installed
-/// into: the launcher's own PenguinScreen2 textures folder, the one in use
-/// (the player's own PenguinScreen2 folder) and the texture folder the
-/// settings name.
-fn texture_serial_dirs(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<PathBuf> {
-    let mut dirs = managed_serial_dirs(p);
-    if let Some(installed) = &settings.texture_install_dir {
-        dirs.push(installed.join(PROFILE.game_id));
-    }
-    dirs
-}
-
 /// The folder the texture downloader keeps a player's own textures in; its
 /// sync never touches it, and neither does any sentence here.
 const USER_CUSTOMS: &str = "user-customs";
 
-/// What the texture downloader before v2.0.7 left in `serial_dir`
+/// A texture pack in the layout the texture downloader installs for PCSX2
+/// (and installed for every emulator before v2.0.7), found in `serial_dir`
 /// (`textures/<serial>/`): `09JSGME.exe` directly there and the pack's files
 /// loose in `replacements/`, not in a `<base>--v<version>` folder.
-/// PenguinScreen2 loads only such a folder, so it never loads these. Only reads.
+/// PenguinScreen2 loads only such a folder, so it never loads these; PCSX2
+/// does, so in a textures folder shared with PCSX2 they are PCSX2's pack.
+/// Only reads.
 struct OldLayout {
     /// The loose entries in `replacements/`, by name, sorted; never a pack
     /// folder, a hidden or set-aside name, or `user-customs`.
@@ -322,8 +376,8 @@ struct OldLayout {
     /// The pack folders in `replacements/` (a later downloader's), sorted.
     packs: Vec<String>,
     /// The entries directly in `serial_dir` that a pack's side folder
-    /// (`<serial>/<base>/`) also holds under the same name: the older
-    /// downloader's copies of what the later one put there. Sorted.
+    /// (`<serial>/<base>/`) also holds under the same name: the other
+    /// layout's copies of what the PenguinScreen2 install put there. Sorted.
     copies: Vec<String>,
 }
 
@@ -365,10 +419,12 @@ fn old_downloader_layout(serial_dir: &Path) -> Option<OldLayout> {
     Some(out)
 }
 
-/// The Mods page's sentence for what an older texture downloader installed.
-/// The launcher moves and deletes nothing: before a later downloader's pack
-/// is there it says to install again; after, it names what the older one
-/// left, which the game does not load and the player may delete.
+/// The sentence, on the Mods page and under the folder line in Settings, for
+/// a pack in the PCSX2 layout ([`OldLayout`]) in a folder the launcher uses.
+/// The launcher moves and deletes nothing. Before PenguinScreen2's pack is
+/// there it says to install it, beside the other one; after, it names the
+/// PCSX2-layout copy, says to keep it when the folder is also PCSX2's, and
+/// that it may be deleted only when it is not.
 fn old_downloader_note(serial_dirs: &[PathBuf]) -> Option<String> {
     let (dir, old) = serial_dirs.iter().find_map(|d| old_downloader_layout(d).map(|o| (d, o)))?;
     let keep = if old.user_customs {
@@ -378,17 +434,19 @@ fn old_downloader_note(serial_dirs: &[PathBuf]) -> Option<String> {
     };
     if old.packs.is_empty() {
         return Some(format!(
-            "The texture pack in {} was installed by an older texture downloader (before v2.0.7), in a layout \
-             PenguinScreen2 does not load, so the game shows its own textures. Press Texture downloader to install it \
-             again: a downloader from v2.0.7 on installs the folder PenguinScreen2 loads.{keep}",
+            "The texture pack in {} is in the layout the texture downloader installs for PCSX2 (and installed for \
+             every emulator before v2.0.7). PenguinScreen2 does not load that layout, so the game shows its own \
+             textures. Press Texture downloader to install the pack PenguinScreen2 loads: it goes beside this one, \
+             about 4 GB more.{keep}",
             dir.display()
         ));
     }
     let beside = if old.copies.is_empty() { String::new() } else { format!("; and in {}: {}", dir.display(), old.copies.join(", ")) };
     Some(format!(
-        "The texture pack {} is installed and is the one PenguinScreen2 loads. An older texture downloader's copy is \
-         still in {}, which the game does not load, so you can delete it to free space, unless you put files of your own \
-         in these folders: in replacements: {}{beside}.{keep}",
+        "The texture pack {} is installed and is the one PenguinScreen2 loads. The same folder, {}, also holds a copy \
+         in the layout PCSX2 uses, which PenguinScreen2 does not load. If you also use this folder with PCSX2, keep \
+         it: it is PCSX2's texture pack. If you do not, you can delete it to free space, unless you put files of your \
+         own in these folders: in replacements: {}{beside}.{keep}",
         old.packs.join(", "),
         dir.display(),
         old.loose.join(", ")
@@ -418,16 +476,16 @@ mod old_downloader_note_tests {
         fs::create_dir_all(serial.join("replacements/launcher-kept_old")).unwrap();
         assert_eq!(old_downloader_note(&dirs), None, "no loose pack files");
 
-        // The layout v2.0.6 installs: loose files in replacements/.
+        // The layout installed for PCSX2 (and by v2.0.6 for everything): loose files in replacements/.
         fs::write(serial.join("replacements/abc123.dds"), b"x").unwrap();
-        // (A named pack folder is already there, so the sentence names the old copy.)
-        let note = old_downloader_note(&dirs).expect("the old layout gets the sentence");
+        // (A named pack folder is already there, so the sentence names the other copy.)
+        let note = old_downloader_note(&dirs).expect("the PCSX2 layout gets the sentence");
         assert!(note.contains(&serial.display().to_string()) && note.contains("in replacements: abc123.dds"), "{note}");
         assert!(serial.join("replacements/abc123.dds").is_file() && serial.join("09JSGME.exe").is_file(), "nothing moved");
     }
 
-    /// Loose files with no `09JSGME.exe` in `textures/<serial>/` are not the
-    /// older downloader's: no sentence.
+    /// Loose files with no `09JSGME.exe` in `textures/<serial>/` are not a
+    /// pack in the PCSX2 layout: no sentence.
     #[test]
     fn loose_files_without_the_old_mark_get_no_sentence() {
         let dir = tempfile::tempdir().unwrap();
@@ -484,14 +542,10 @@ mod old_downloader_note_tests {
 pub const KEPT_PREFIX: &str = "launcher-kept_";
 
 /// The set-aside folders for this game: in the launcher's own PenguinScreen2
-/// textures folder (where a prune puts them) and in the texture folder the
-/// settings name, when that is another folder.
-fn kept_mods(p: &Platform, settings: &mdl_core::settings::Settings) -> Vec<KeptModsView> {
-    let mut serial_dirs = managed_serial_dirs(p);
-    if let Some(installed) = &settings.texture_install_dir {
-        serial_dirs.push(installed.join(PROFILE.game_id));
-    }
-    kept_mods_in(&serial_dirs)
+/// textures folder and in the folder in use (a prune puts them beside the
+/// pack it removes).
+fn kept_mods(p: &Platform) -> Vec<KeptModsView> {
+    kept_mods_in(&managed_serial_dirs(p))
 }
 
 /// [`kept_mod_folders`] of each `textures/<serial>/` folder, a folder named
@@ -835,13 +889,7 @@ pub async fn m09_set_mod(name: String, on: bool) -> Result<StateView, String> {
         let mut settings = load_settings(p)?;
         let version = playing(p, &open_flow(p)?.summary(), &settings)?.0;
         let (mods, _) = mod_switches(p, &settings, version.as_deref());
-        if !mods.iter().any(|m| m.name == name) {
-            return Err(format!("There is no texture mod called {name:?} in the installed pack."));
-        }
-        settings.texture_mods.retain(|m| m != &name);
-        if on {
-            settings.texture_mods.push(name);
-        }
+        set_mod_in(&mut settings, &mods, &name, on)?;
         settings.save(&file).map_err(s)?;
         state(p)
     })
@@ -965,31 +1013,19 @@ pub async fn m09_cheats_apply(on: Vec<String>) -> Result<String, String> {
     .await
 }
 
-/// The folder the texture downloader installed the pack into (it holds
-/// `SLUS-21770/`).
-#[tauri::command]
-pub async fn m09_texture_folder(path: String) -> Result<StateView, String> {
-    blocking(move |p| {
-        let folder = std::fs::canonicalize(&path).map_err(|_| format!("There is no folder at {path}."))?;
-        if !folder.join(PROFILE.game_id).is_dir() {
-            return Err(format!("{} has no {} folder. Choose the folder the texture downloader installed into.", folder.display(), PROFILE.game_id));
-        }
-        let file = settings_file(p)?;
-        let mut settings = load_settings(p)?;
-        settings.texture_install_dir = Some(folder);
-        settings.save(&file).map_err(s)?;
-        state(p)
-    })
-    .await
-}
-
 /// The sentence for a texture pack that is not yet in the player's own
 /// PenguinScreen2 folder: the last move's problem when there was one, else
 /// that it moves at the next Play. `None` when it is in place.
 fn pack_waiting_note(emulator_data: &Path) -> Option<String> {
     let (now, wanted) = mdl_core::player_ps2::pack_waiting(emulator_data, PROFILE.game_id)?;
+    let elsewhere = chosen_elsewhere(emulator_data);
     Some(match mdl_core::player_ps2::read_chosen(emulator_data).move_problem {
         Some(problem) => problem,
+        None if elsewhere => format!(
+            "The texture pack is in {}. It moves to the textures folder you chose, {}, the next time you press Play.",
+            now.display(),
+            wanted.display()
+        ),
         None => format!(
             "The texture pack is in {}. It moves to your PenguinScreen2 folder {} the next time you press Play, so \
              PenguinScreen2 opened on its own finds it too.",
@@ -997,6 +1033,87 @@ fn pack_waiting_note(emulator_data: &Path) -> Option<String> {
             wanted.display()
         ),
     })
+}
+
+/// Whether the player chose a textures folder for the pack that is not their
+/// PenguinScreen2's own (PenguinScreen2 opened on its own does not look there).
+fn chosen_elsewhere(emulator_data: &Path) -> bool {
+    let Some(chosen) = mdl_core::player_ps2::read_chosen(emulator_data).textures else {
+        return false;
+    };
+    !mdl_core::player_ps2::penguinscreen2_textures_root(emulator_data).is_some_and(|t| mdl_core::player_ps2::same_folder(&t, &chosen))
+}
+
+/// The texture pack's folder as Settings shows it, beside the Texture
+/// downloader button.
+struct PackFolderView {
+    /// The textures folder in use: the downloader installs there and Play
+    /// loads from there ([`mdl_core::mods::penguinscreen2::textures_root_in_use`]).
+    folder: PathBuf,
+    /// Where that folder comes from, in words.
+    from: &'static str,
+    /// Whether the player chose it ([`mdl_core::player_ps2::choose_textures`]).
+    chosen: bool,
+    /// Said when PenguinScreen2 opened on its own loads its textures from
+    /// another folder.
+    note: Option<String>,
+}
+
+fn pack_folder_view(emulator_data: &Path) -> PackFolderView {
+    use mdl_core::player_ps2 as own;
+    pack_folder_view_of(
+        mdl_core::mods::penguinscreen2::textures_root_in_use(emulator_data, PROFILE.game_id),
+        own::penguinscreen2_textures_root(emulator_data),
+        own::read_chosen(emulator_data).textures,
+        &emulator_data.join("textures"),
+    )
+}
+
+/// [`pack_folder_view`] from its parts: the folder in use, the player's
+/// PenguinScreen2's own textures folder, the folder they chose (if any) and
+/// the launcher's own textures folder.
+fn pack_folder_view_of(folder: PathBuf, theirs: Option<PathBuf>, chosen: Option<PathBuf>, launchers: &Path) -> PackFolderView {
+    use mdl_core::player_ps2 as own;
+    let is_theirs = theirs.as_deref().is_some_and(|t| own::same_folder(t, &folder));
+    let from = if is_theirs {
+        "your PenguinScreen2's own textures folder"
+    } else if own::same_folder(&folder, launchers) {
+        "the launcher's own folder"
+    } else if chosen.as_deref().is_some_and(|c| own::same_folder(c, &folder)) {
+        "chosen by you"
+    } else {
+        "the pack is still here until the next Play"
+    };
+    // The reminder names the folder chosen: while a pack waits to move, the
+    // folder in use (shown beside it) is still the earlier one.
+    let elsewhere = chosen.as_ref().filter(|c| !theirs.as_deref().is_some_and(|t| own::same_folder(t, c)));
+    let note = match (elsewhere, &theirs) {
+        (Some(c), Some(t)) => Some(format!(
+            "You chose {} for the texture pack, not your PenguinScreen2's own textures folder ({}). PenguinScreen2 opened \
+             on its own loads textures from its own folder, so it does not show the Deluxe textures; Play in the launcher \
+             does.",
+            c.display(),
+            t.display()
+        )),
+        _ => None,
+    };
+    PackFolderView { folder, from, chosen: chosen.is_some(), note }
+}
+
+/// "Change folder" beside the Texture downloader button in Settings: the
+/// textures folder the texture pack goes in, in place of the player's
+/// PenguinScreen2's own (`None`: back to that one). The downloader then
+/// installs there and Play loads from there; a pack already installed moves
+/// at the next Play. The player's own PenguinScreen2 settings are not written.
+#[tauri::command]
+pub async fn m09_pack_folder(path: Option<String>) -> Result<String, String> {
+    blocking(move |p| {
+        let emulator_data = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?.join("PenguinScreen2");
+        let folder = path.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(PathBuf::from);
+        // The short sentence: the page shows the standing reminder beside the folder.
+        mdl_core::player_ps2::choose_textures_with(&emulator_data, folder.as_deref(), PROFILE.game_id).map(|c| c.short()).map_err(s)
+    })
+    .await
 }
 
 /// "Your PenguinScreen2 folder" in Settings: the folder the player's own
@@ -1067,10 +1184,17 @@ pub async fn m09_texture_downloader() -> Result<String, String> {
             let v = version.as_deref().unwrap_or_default();
             let base = mdl_core::mods::penguinscreen2::pack_base_for(&settings, v);
             let release = mdl_core::texture_downloader::pack_ref_for(v, &newest).unwrap_or_default();
-            let set = format!(
-                " It is set to install the texture pack for Deluxe {v} (the team's {release} textures) as {base} in the launcher's texture folder {}.",
-                textures.display()
-            );
+            let set = if chosen_elsewhere(&emulator_data) {
+                format!(
+                    " It is set to install the texture pack for Deluxe {v} (the team's {release} textures) as {base} in the textures folder you chose, {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
+                    textures.display()
+                )
+            } else {
+                format!(
+                    " It is set to install the texture pack for Deluxe {v} (the team's {release} textures) as {base} in the launcher's texture folder {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
+                    textures.display()
+                )
+            };
             return Ok(match ready.note {
                 Some(n) => format!("{n} The texture downloader {} is open.{set}", ready.installed.tag),
                 None => format!("The texture downloader {} is open.{set}", ready.installed.tag),
@@ -1101,8 +1225,9 @@ pub async fn m09_pick(kind: String) -> Result<Option<String>, String> {
     let picked = match kind.as_str() {
         "emulator" => d.set_title(format!("Choose {}", mdl_core::runtime::PENGUINSCREEN2_TO_CHOOSE)).pick_file().await,
         "stock" => d.set_title("Choose your stock Madden NFL 09 disc image").add_filter("Disc image", &["iso"]).pick_file().await,
-        "bios" | "cards" | "textures" => d.set_title("Choose a folder").pick_folder().await,
+        "bios" | "cards" => d.set_title("Choose a folder").pick_folder().await,
         "ps2folder" => d.set_title("Choose your PenguinScreen2 folder (it holds inis)").pick_folder().await,
+        "packfolder" => d.set_title("Choose the textures folder for the texture pack (it holds or will hold SLUS-21770)").pick_folder().await,
         _ => return Err("Unknown choice.".into()),
     };
     Ok(picked.map(|f| f.path().display().to_string()))
@@ -1132,8 +1257,7 @@ pub async fn m09_open_folder(which: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn m09_open_kept(path: String) -> Result<(), String> {
     blocking(move |p| {
-        let settings = load_settings(p)?;
-        let kept = kept_mods(p, &settings);
+        let kept = kept_mods(p);
         let Some(k) = kept.iter().find(|k| k.path == path) else {
             return Err(format!("{path} is not one of the kept mods folders any more."));
         };
@@ -1232,15 +1356,15 @@ mod mod_switch_folder_tests {
     fn the_window_lists_the_mods_the_launch_reads() {
         let dir = tempfile::tempdir().unwrap();
         let emu = dir.path().join("PenguinScreen2");
-        let installed = dir.path().join("downloader");
         let own = dir.path().join("my-mods");
+        // A pack in the launcher's own copy makes that the folder in use, so the
+        // default case stays inside this test's folder.
+        let pack_file = emu.join("textures").join("SLUS-21770").join("replacements").join("madden09deluxe-0-6-1--v1").join("a.png");
+        std::fs::create_dir_all(pack_file.parent().unwrap()).unwrap();
+        std::fs::write(&pack_file, b"pack").unwrap();
         let cases = [
             (Settings::default(), "beside-the-pack"),
-            (Settings { texture_install_dir: Some(installed.clone()), ..Settings::default() }, "beside-the-install"),
-            (
-                Settings { texture_install_dir: Some(installed.clone()), texture_mods_dir: Some(own.clone()), ..Settings::default() },
-                "the-named-folder",
-            ),
+            (Settings { texture_mods_dir: Some(own.clone()), ..Settings::default() }, "the-named-folder"),
         ];
         for (settings, mod_name) in &cases {
             let root = pack::mods_root(settings, &emu, "SLUS-21770", &pack::pack_base_for(settings, "0.6.1"));
@@ -1367,7 +1491,8 @@ mod mods_tab_tests {
         }
         let settings = section("settings");
         assert!(!settings.contains("id=\"mods\""), "the switches are still in Settings");
-        for id in ["id=\"textures-folder\"", "id=\"downloader\"", "data-folder=\"cards\"", "id=\"facts\"", "id=\"deluxe-kept\""] {
+        assert!(!settings.contains("id=\"textures-folder\""), "Settings still has the earlier texture pack folder button");
+        for id in ["id=\"downloader\"", "id=\"pack-folder\"", "id=\"pack-folder-theirs\"", "id=\"pack-folder-path\"", "id=\"pack-folder-warn\"", "id=\"pack-layout-note\"", "data-folder=\"cards\"", "id=\"facts\"", "id=\"deluxe-kept\""] {
             assert!(settings.contains(id), "Settings lost {id}");
         }
         assert!(WINDOW.contains("$(\"mods-page\").hidden"), "draw does not show and hide the Mods tab");
@@ -1717,4 +1842,191 @@ pub async fn m09_deluxe_update() -> Result<String, String> {
         })
     })
     .await
+}
+
+// begin: tests that fail without the change that took out the earlier "Texture pack folder" setting
+#[cfg(test)]
+mod mods_beside_the_pack_tests {
+    use super::{mod_switches_in, old_downloader_note};
+    use mdl_core::settings::Settings;
+    use std::path::Path;
+
+    fn put(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// The settings 1.0.0 saved after the player chose a texture pack folder,
+    /// read from a file's text the way the launcher reads them.
+    fn saved_by_1_0_0(dir: &Path, folder: &Path, mods: &[&str]) -> Settings {
+        let path = dir.join("settings.json");
+        let mods = mods.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>().join(", ");
+        let text = format!(
+            "{{\"schema\": {:?}, \"texture_install_dir\": {:?}, \"texture_mods\": [{mods}]}}",
+            Settings::default().schema,
+            folder.to_string_lossy()
+        );
+        std::fs::write(&path, text).unwrap();
+        Settings::load(&path).expect("a 1.0.0 settings file still loads")
+    }
+
+    /// A pack in the layout the downloader gives PCSX2, with a mod of its own.
+    fn pcsx2_layout(serial: &Path) {
+        put(&serial.join("09JSGME.exe"), b"exe");
+        put(&serial.join("replacements/loose.png"), b"loose");
+        put(&serial.join("MODS/OldMod/replacements/user-customs/o.png"), b"old");
+    }
+
+    #[test]
+    fn the_mods_page_lists_the_mods_of_the_pack_in_use_whatever_1_0_0_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let emu = dir.path().join("launcher").join("PenguinScreen2");
+        // The launcher's own copy holds the pack, so it is the folder in use.
+        let serial = emu.join("textures").join("SLUS-21770");
+        put(&serial.join("replacements/madden09deluxe-0-7--v1/a.png"), b"pack");
+        put(&serial.join("madden09deluxe-0-7/MODS/Field/replacements/user-customs/f.png"), b"mod");
+        let other = dir.path().join("pcsx2").join("textures");
+        pcsx2_layout(&other.join("SLUS-21770"));
+        // The folder 1.0.0 saved: that other install, or the very folder in use.
+        for folder in [other.clone(), emu.join("textures")] {
+            let s = saved_by_1_0_0(dir.path(), &folder, &["Field"]);
+            let (mods, note) = mod_switches_in(&emu, &s, Some("0.7"));
+            let names: Vec<&str> = mods.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names, ["Field"], "saved folder {}: {note:?}", folder.display());
+            assert_eq!(note, None, "saved folder {}", folder.display());
+        }
+    }
+
+    #[test]
+    fn a_pack_in_the_pcsx2_layout_is_called_that_and_is_kept_when_pcsx2_uses_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // Before PenguinScreen2's pack is there.
+        let serial = dir.path().join("SLUS-21770");
+        pcsx2_layout(&serial);
+        let before = old_downloader_note(&[serial.clone()]).expect("a sentence");
+        assert!(before.contains("PCSX2") && before.contains("beside this one"), "{before}");
+        assert!(!before.contains("older texture downloader") && !before.contains("install it again"), "{before}");
+        assert!(!before.contains("delete"), "nothing is offered for deleting yet: {before}");
+        // Both layouts in one folder: a folder shared with PCSX2.
+        put(&serial.join("replacements/madden09deluxe-0-7--v1/a.png"), b"pack");
+        put(&serial.join("madden09deluxe-0-7/MODS/Field/replacements/user-customs/f.png"), b"mod");
+        let both = old_downloader_note(&[serial.clone()]).expect("a sentence");
+        assert!(both.contains("the layout PCSX2 uses"), "{both}");
+        assert!(both.contains("If you also use this folder with PCSX2, keep it"), "{both}");
+        assert!(!both.contains("older texture downloader"), "{both}");
+        let keep = both.find("keep it").unwrap();
+        let delete = both.find("delete").expect("deleting is still offered to a player who has no PCSX2 there");
+        assert!(keep < delete, "keeping is said before deleting: {both}");
+    }
+}
+// end: tests that fail without the change
+
+#[cfg(test)]
+mod missing_mod_tests {
+    use super::{mod_switches_in, set_mod_in};
+    use mdl_core::settings::Settings;
+    use std::path::{Path, PathBuf};
+
+    fn put(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A launcher folder whose own copy holds the pack (so it is the folder in
+    /// use), and that pack's mods folder.
+    fn pack_in_use(dir: &Path) -> (PathBuf, PathBuf) {
+        let emu = dir.join("launcher").join("PenguinScreen2");
+        let serial = emu.join("textures").join("SLUS-21770");
+        put(&serial.join("replacements/madden09deluxe-0-7--v1/a.png"), b"pack");
+        (emu, serial.join("madden09deluxe-0-7").join("MODS"))
+    }
+
+    fn rows(emu: &Path, s: &Settings) -> (Vec<(String, bool, bool)>, Option<String>) {
+        let (mods, note) = mod_switches_in(emu, s, Some("0.7"));
+        (mods.into_iter().map(|m| (m.name, m.on, m.missing)).collect(), note)
+    }
+
+    #[test]
+    fn a_mod_turned_on_that_the_pack_does_not_have_is_listed_and_can_only_be_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (emu, mods_dir) = pack_in_use(dir.path());
+        put(&mods_dir.join("Field/replacements/user-customs/f.png"), b"mod");
+        put(&mods_dir.join("Lights/replacements/user-customs/l.png"), b"mod");
+        let mut s = Settings { texture_mods: vec!["Gone".into(), "Field".into(), "Gone".into()], ..Settings::default() };
+        let (listed, note) = rows(&emu, &s);
+        assert_eq!(
+            listed,
+            vec![("Field".to_string(), true, false), ("Lights".to_string(), false, false), ("Gone".to_string(), true, true)],
+            "the pack's mods, then the one it does not have, once"
+        );
+        let note = note.expect("the player is told");
+        assert!(note.contains("Gone") && note.contains("does not apply"), "{note}");
+        // It cannot be turned on; turning it off takes it out of the settings and the list.
+        let (mods, _) = mod_switches_in(&emu, &s, Some("0.7"));
+        assert!(set_mod_in(&mut s, &mods, "Gone", true).unwrap_err().contains("cannot be turned on"));
+        assert_eq!(s.texture_mods.iter().filter(|m| *m == "Gone").count(), 2, "a refusal changes nothing");
+        set_mod_in(&mut s, &mods, "Gone", false).unwrap();
+        assert_eq!(s.texture_mods, vec!["Field".to_string()]);
+        let (listed, note) = rows(&emu, &s);
+        assert_eq!(listed, vec![("Field".to_string(), true, false), ("Lights".to_string(), false, false)]);
+        assert_eq!(note, None);
+        // A name the page does not list is still refused, on or off; the pack's own mods go both ways.
+        let (mods, _) = mod_switches_in(&emu, &s, Some("0.7"));
+        assert!(set_mod_in(&mut s, &mods, "Gone", false).is_err());
+        assert!(set_mod_in(&mut s, &mods, "Never There", true).is_err());
+        set_mod_in(&mut s, &mods, "Lights", true).unwrap();
+        set_mod_in(&mut s, &mods, "Field", false).unwrap();
+        assert_eq!(s.texture_mods, vec!["Lights".to_string()]);
+    }
+
+    #[test]
+    fn with_no_mods_folder_nothing_turned_on_is_called_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        // The pack folder is there, its mods folder is not (yet).
+        let (emu, mods_dir) = pack_in_use(dir.path());
+        assert!(!mods_dir.exists());
+        let s = Settings { texture_mods: vec!["Field".into()], ..Settings::default() };
+        let (listed, note) = rows(&emu, &s);
+        assert!(listed.is_empty(), "{listed:?}");
+        assert!(note.unwrap().contains("No texture mods folder yet"));
+    }
+}
+
+#[cfg(test)]
+mod pack_folder_view_tests {
+    use super::pack_folder_view_of;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_folder_line_says_where_the_folder_comes_from_and_the_reminder_names_the_folder_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str| {
+            let p = dir.path().join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let (theirs, chosen, old, launchers) = (make("theirs"), make("chosen"), make("old"), make("launchers"));
+        let view = |folder: &PathBuf, chosen: Option<&PathBuf>| pack_folder_view_of(folder.clone(), Some(theirs.clone()), chosen.cloned(), &launchers);
+
+        let v = view(&theirs, None);
+        assert_eq!((v.from, v.chosen, v.note), ("your PenguinScreen2's own textures folder", false, None));
+        let v = view(&launchers, None);
+        assert_eq!((v.from, v.chosen, v.note.is_none()), ("the launcher's own folder", false, true));
+
+        let v = view(&chosen, Some(&chosen));
+        assert_eq!((v.from, v.chosen), ("chosen by you", true));
+        let note = v.note.expect("the reminder");
+        assert!(note.contains(&chosen.display().to_string()) && note.contains("does not show the Deluxe textures"), "{note}");
+
+        // A pack still waits to move: the line shows the earlier folder, and says so; the reminder still names
+        // the folder chosen, never "this folder".
+        let v = view(&old, Some(&chosen));
+        assert_eq!((v.from, v.chosen), ("the pack is still here until the next Play", true));
+        let note = v.note.expect("the reminder");
+        assert!(note.contains(&chosen.display().to_string()) && !note.contains("this folder"), "{note}");
+        assert!(!note.contains(&old.display().to_string()), "{note}");
+
+        // Their PenguinScreen2's own folder chosen by name is no choice elsewhere: no reminder.
+        assert_eq!(view(&theirs, Some(&theirs)).note, None);
+    }
 }

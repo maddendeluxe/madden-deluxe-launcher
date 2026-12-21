@@ -54,7 +54,7 @@ pub const PS2_KEYS: &[Ps2Key] = &[
     ps2(PS2_SETTINGS, "Folders", "Bios", Owner::Locked,
         "An absolute folder key (with [Folders] Textures): the launcher's own BIOS folder, which holds a copy of the BIOS the player chose (first_run_ps2::copy_bios); the player's folder is only read. Set only when the player names a folder (user_template::penguinscreen2_settings)."),
     ps2(PS2_SETTINGS, "Folders", "Textures", Owner::Locked,
-        "The texture pack lives in the player's own PenguinScreen2 textures folder, so PenguinScreen2 opened on its own finds it too; the launcher's copy of the emulator reads it there. Written only when the folder in use is not the launcher's own textures folder, then absolute, and set back to plain textures when it is again (user_template::penguinscreen2_textures_folder, session::prepare_penguinscreen2)."),
+        "The texture pack lives in the player's own PenguinScreen2 textures folder, so PenguinScreen2 opened on its own finds it too; the launcher's copy of the emulator reads it there. Or in the textures folder the player chose for the pack in Settings (player_ps2::choose_textures). Written only when the folder in use is not the launcher's own textures folder, then absolute, and set back to plain textures when it is again (user_template::penguinscreen2_textures_folder, session::prepare_penguinscreen2)."),
     ps2(PS2_SETTINGS, "EmuCore/GS", "LoadTextureReplacements", Owner::Locked,
         "Only in a session that composed a texture pack; the composed pack is inert without it (user_template::penguinscreen2_texture_settings)."),
     ps2(PS2_SETTINGS, "Pad1", "*", Owner::Locked,

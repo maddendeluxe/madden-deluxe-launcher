@@ -1,5 +1,34 @@
 # Release notes
 
+## Unreleased
+
+- **Choose where the texture pack goes.** Settings shows the folder the texture pack goes in, beside the Texture
+  downloader button, and where that folder comes from. Change folder picks another one: the texture downloader then
+  installs there and Play loads the pack from there. When it is not your PenguinScreen2's own textures folder,
+  Settings says so, because PenguinScreen2 opened on its own does not look there. Use my PenguinScreen2's folder goes
+  back. A texture pack already installed moves to the new folder the next time you press Play, the same way it moves
+  when you change your PenguinScreen2 folder. Your own PenguinScreen2 settings are not changed.
+- **Texture mods always come from the installed pack.** The earlier "Texture pack folder" setting is gone from
+  Settings. It never changed where the pack was installed or loaded from; it only made the Mods page and Play read
+  the mods from another folder, which could list mods the installed pack does not have, or none at all. A value it
+  saved is no longer used. If you kept mods of your own in another folder, copy each mod's folder into the MODS
+  folder beside the installed pack; the texture downloader's sync leaves that folder alone. `mdlctl textures use
+  --from` is gone with it; `--mods-dir` still names a mods folder outright.
+- **Mods that are turned on but not in the pack are shown.** A mod that is turned on, but that the installed pack's
+  mods folder does not have, was skipped at Play without a word. The Mods page now lists it, marked, with a switch
+  to turn it off.
+- **A textures folder shared with PCSX2.** When the folder the pack goes in also holds a texture pack in the layout
+  PCSX2 uses, the launcher says so under the folder in Settings and on the Mods page: PenguinScreen2 does not load
+  that copy, the texture downloader installs PenguinScreen2's pack beside it, and that copy stays if you also use the
+  folder with PCSX2. Before, it was called an older downloader's copy that could be deleted.
+
+- **A folder change moves only the launcher's texture pack.** When you change the folder the pack goes in, or your
+  PenguinScreen2 folder, the next Play moves the Deluxe pack, its mods and the folders the launcher set aside, and
+  nothing else. Before, it moved the game's whole textures folder, so a folder shared with PCSX2 lost PCSX2's own
+  pack, and loose textures of your own went along too. A folder that holds no pack of the launcher's has nothing to
+  move, so the new folder is used at once. The pack goes in beside loose textures the new folder already holds, and
+  still never beside another named pack. 1.0.0 had the old behaviour when "Your PenguinScreen2 folder" was changed.
+
 ## 1.0.0: first release
 
 The first release of the Madden 09 Deluxe Launcher, for Windows and Linux.
