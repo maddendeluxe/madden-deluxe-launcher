@@ -395,7 +395,11 @@ fn old_downloader_layout(serial_dir: &Path) -> Option<OldLayout> {
         if name == USER_CUSTOMS {
             out.user_customs = true;
         } else if pack::is_pack_folder_name(&name) {
-            out.packs.push(name);
+            // A named pack of the player's own is neither the launcher's pack
+            // nor part of the PCSX2-layout copy: it is not named at all.
+            if pack::is_launchers_pack_folder(serial_dir, &name) {
+                out.packs.push(name);
+            }
         } else {
             out.loose.push(name);
         }
@@ -533,6 +537,32 @@ mod old_downloader_note_tests {
             assert!(!after.contains(never), "{never:?} named: {after}");
         }
         assert!(serial.join("replacements/teams").is_dir() && serial.join("MODS").is_dir(), "nothing moved");
+    }
+
+    /// A named pack of the player's own beside a PCSX2-layout copy is not the
+    /// launcher's pack: before the launcher's pack is installed the sentence
+    /// says to install it, and it never names the player's pack (seen on the
+    /// Steam Machine, 1.0.1 test build: "The texture pack my-own-pack--v1 is
+    /// installed and is the one PenguinScreen2 loads").
+    #[test]
+    fn a_named_pack_of_the_players_own_is_not_the_launchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let serial = dir.path().join("SLUS-21770");
+        let dirs = vec![serial.clone()];
+        fs::create_dir_all(serial.join("replacements/my-own-pack--v1")).unwrap();
+        fs::write(serial.join("09JSGME.exe"), b"x").unwrap();
+        fs::write(serial.join("replacements/loose-0001.png"), b"x").unwrap();
+        let before = old_downloader_note(&dirs).unwrap();
+        assert!(before.contains("Press Texture downloader"), "{before}");
+        assert!(!before.contains("my-own-pack"), "{before}");
+
+        // A pack the downloader recorded installing counts, whatever its name.
+        fs::create_dir_all(serial.join("replacements/their-build--v2")).unwrap();
+        fs::create_dir_all(serial.join("their-build")).unwrap();
+        fs::write(serial.join("their-build/.pack-install.json"), b"{}").unwrap();
+        let recorded = old_downloader_note(&dirs).unwrap();
+        assert!(recorded.contains("The texture pack their-build--v2 is installed"), "{recorded}");
+        assert!(!recorded.contains("my-own-pack"), "{recorded}");
     }
 }
 

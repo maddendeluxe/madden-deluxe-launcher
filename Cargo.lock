@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "mdl-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "mdl-core",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "mdl-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "fs4",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "mdl-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "mdl-core",
  "rfd",

@@ -217,7 +217,7 @@ function draw() {
 // What a folder button answered belongs to that press: it is taken away on
 // leaving the page, before a later change can make it untrue.
 document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => {
-  page = b.dataset.page; $("pack-folder-note").textContent = ""; $("own-ps2-note").textContent = ""; draw(); refresh();
+  page = b.dataset.page; clearFolderNotes(); draw(); refresh();
 }));
 
 // Cheats: the release's cheat files for this version, each with a switch.
@@ -257,21 +257,27 @@ $("play-button").addEventListener("click", async () => {
   const r = await run("m09_play", {}, b); $("play-result").textContent = r || "";
   refresh();
 });
+// The texture downloader's sentence names the folder it was opened on: a
+// folder change makes it untrue, so it goes with the folder notes.
+function clearFolderNotes() {
+  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note"]) $(id).textContent = "";
+}
+
 $("own-ps2-folder").addEventListener("click", async () => {
   const p = await invoke("m09_pick", { kind: "ps2folder" });
   if (!p) return;
-  const r = await run("m09_own_ps2_folder", { path: p }, $("own-ps2-folder")); $("own-ps2-note").textContent = r || ""; refresh();
+  const r = await run("m09_own_ps2_folder", { path: p }, $("own-ps2-folder")); clearFolderNotes(); $("own-ps2-note").textContent = r || ""; refresh();
 });
 $("own-ps2-usual").addEventListener("click", async () => {
-  const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); $("own-ps2-note").textContent = r || ""; refresh();
+  const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); clearFolderNotes(); $("own-ps2-note").textContent = r || ""; refresh();
 });
 $("pack-folder").addEventListener("click", async () => {
   const p = await invoke("m09_pick", { kind: "packfolder" });
   if (!p) return;
-  const r = await run("m09_pack_folder", { path: p }, $("pack-folder")); $("pack-folder-note").textContent = r || ""; refresh();
+  const r = await run("m09_pack_folder", { path: p }, $("pack-folder")); clearFolderNotes(); $("pack-folder-note").textContent = r || ""; refresh();
 });
 $("pack-folder-theirs").addEventListener("click", async () => {
-  const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); $("pack-folder-note").textContent = r || ""; refresh();
+  const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); clearFolderNotes(); $("pack-folder-note").textContent = r || ""; refresh();
 });
 $("downloader").addEventListener("click", async () => {
   const b = $("downloader"); $("downloader-note").textContent = "Checking the newest release…";

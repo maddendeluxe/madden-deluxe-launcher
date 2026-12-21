@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.0.1: the texture pack folder
 
 - **Choose where the texture pack goes.** Settings shows the folder the texture pack goes in, beside the Texture
   downloader button, and where that folder comes from. Change folder picks another one: the texture downloader then
@@ -21,7 +21,6 @@
   PCSX2 uses, the launcher says so under the folder in Settings and on the Mods page: PenguinScreen2 does not load
   that copy, the texture downloader installs PenguinScreen2's pack beside it, and that copy stays if you also use the
   folder with PCSX2. Before, it was called an older downloader's copy that could be deleted.
-
 - **A folder change moves only the launcher's texture pack.** When you change the folder the pack goes in, or your
   PenguinScreen2 folder, the next Play moves the Deluxe pack, its mods and the folders the launcher set aside, and
   nothing else. Before, it moved the game's whole textures folder, so a folder shared with PCSX2 lost PCSX2's own

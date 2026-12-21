@@ -339,6 +339,18 @@ pub(crate) fn pack_entries(serial_dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
+/// Whether `name`, a folder in `<serial_dir>/replacements/`, is a texture
+/// pack of the launcher's: a Deluxe pack, or one whose side folder holds the
+/// downloader's install record ([`pack_entries`] counts the same ones). A
+/// named pack of the player's own is not.
+pub fn is_launchers_pack_folder(serial_dir: &Path, name: &str) -> bool {
+    if !is_pack_folder_name(name) {
+        return false;
+    }
+    let base = pack_base_of(Path::new(name));
+    is_deluxe_base(&base) || has_install_record(serial_dir, &base)
+}
+
 /// Whether a game's textures folder holds a pack of the launcher's
 /// ([`pack_entries`]). A folder that holds only other things (a PCSX2-layout
 /// pack, the player's own textures) holds no pack: nothing there waits to
