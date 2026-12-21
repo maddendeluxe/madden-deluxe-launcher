@@ -76,6 +76,16 @@ pub struct Chosen {
     /// in a sentence for the player; cleared once it has moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_problem: Option<String>,
+    /// The textures folder the player chose for the texture pack
+    /// ([`choose_textures`]), in place of their PenguinScreen2's own textures
+    /// folder; `None`: their PenguinScreen2's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub textures: Option<PathBuf>,
+    /// The textures folder the pack was in before [`choose_textures`] (or a
+    /// [`choose`] while a textures folder is chosen) changed the folder in
+    /// use, until the pack has moved from it ([`clear_previous`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_textures: Option<PathBuf>,
 }
 
 fn chosen_path(emulator_data: &Path) -> Option<PathBuf> {
@@ -124,6 +134,148 @@ pub fn own_data_root(emulator_data: &Path) -> Option<PathBuf> {
 /// has not moved yet.
 pub fn previous_data_root(emulator_data: &Path) -> Option<PathBuf> {
     read_chosen(emulator_data).previous
+}
+
+/// Where the pack for `serial` sat before a choice changed the textures
+/// folder in use, while it is still there: `(folder, words for it)`. The
+/// textures folder chosen before ([`Chosen::previous_textures`]) first, then
+/// the textures folder of the earlier PenguinScreen2 folder
+/// ([`Chosen::previous`]).
+pub fn previous_pack_dir(emulator_data: &Path, serial: &str) -> Option<(PathBuf, &'static str)> {
+    let record = read_chosen(emulator_data);
+    let candidates = [
+        record.previous_textures.map(|t| (t.join(serial), "the textures folder it was in before")),
+        record.previous.map(|root| (textures_root_of(&root).join(serial), "your earlier PenguinScreen2 folder")),
+    ];
+    candidates.into_iter().flatten().find(|(dir, _)| crate::mods::penguinscreen2::holds_pack(dir))
+}
+
+/// Whether a textures folder is chosen for the pack ([`choose_textures`]).
+pub fn textures_chosen(emulator_data: &Path) -> bool {
+    read_chosen(emulator_data).textures.is_some()
+}
+
+/// Said when the textures folder chosen does not exist.
+pub const NO_SUCH_TEXTURES_FOLDER: &str = "There is no folder there. Choose a folder that exists: the texture pack goes in the game's own folder inside it.";
+
+/// Said when the textures folder chosen is the game's own folder inside a
+/// textures folder, or a folder inside that.
+pub const IS_A_GAME_FOLDER: &str = "That folder is the game's own folder inside a textures folder (it is named after the game's disc), or a folder inside it. Choose the textures folder above it, the one that holds or will hold the game's own folder.";
+
+/// Said when the textures folder chosen is inside the launcher's own copy of
+/// the emulator folder.
+pub const TEXTURES_IN_THE_LAUNCHERS_COPY: &str = "That folder is inside the launcher's own copy of PenguinScreen2's folder. Choose a folder of your own, or use your PenguinScreen2's folder.";
+
+/// Choose the textures folder the texture pack goes in (`Some`), in place of
+/// the player's own PenguinScreen2 textures folder, or go back to that one
+/// (`None`). The texture downloader installs there and the launcher's
+/// PenguinScreen2 loads from there (both read
+/// [`crate::mods::penguinscreen2::textures_root_in_use`]); the player's own
+/// settings file is never written. A folder that does not exist, one inside a
+/// game's own folder (`<textures>/<serial>/...`) or inside the launcher's own
+/// copy is refused; the player's own PenguinScreen2 textures folder counts as
+/// going back. When the folder in use changes, the folder the pack sits in is
+/// remembered, and the next Play moves the pack from it
+/// ([`crate::mods::penguinscreen2::move_to_own_folder`]). Only a pack of the
+/// launcher's counts ([`crate::mods::penguinscreen2::holds_pack`]): a folder
+/// that holds only other things, such as a pack in the layout PCSX2 uses, has
+/// nothing to move, and the choice takes effect at once. Returns one sentence
+/// for the player.
+pub fn choose_textures(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crate::Result<String> {
+    choose_textures_with(emulator_data, folder, serial).map(|choice| choice.sentence())
+}
+
+/// What [`choose_textures_with`] did, for the sentence the caller wants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TexturesChoice {
+    /// The folder now chosen; `None`: the player's PenguinScreen2's own.
+    pub chosen: Option<PathBuf>,
+    /// The player's PenguinScreen2's own textures folder, when known.
+    pub theirs: Option<PathBuf>,
+    /// An installed pack moves to the folder at the next Play.
+    pub pack_moves: bool,
+}
+
+impl TexturesChoice {
+    /// What changed, without the standing reminder that PenguinScreen2 opened
+    /// on its own does not look in a chosen folder (the window shows that
+    /// beside the folder for as long as it is true).
+    pub fn short(&self) -> String {
+        let moves = if self.pack_moves { " The texture pack moves there the next time you press Play." } else { "" };
+        match (&self.chosen, &self.theirs) {
+            (Some(c), _) => format!(
+                "The texture pack now goes in {}: the texture downloader installs there and Play loads it from there.{moves}",
+                c.display()
+            ),
+            (None, Some(t)) => format!(
+                "The texture pack goes in your PenguinScreen2's own textures folder, {}, so PenguinScreen2 opened on its own \
+                 finds it too.{moves}",
+                t.display()
+            ),
+            (None, None) => "The launcher could not work out your PenguinScreen2 folder; the texture pack stays where it is.".to_string(),
+        }
+    }
+
+    /// [`Self::short`], and for a chosen folder that it is not the player's
+    /// PenguinScreen2's own.
+    pub fn sentence(&self) -> String {
+        match (&self.chosen, &self.theirs) {
+            (Some(_), Some(t)) => format!(
+                "{} This is not your PenguinScreen2's own textures folder ({}), so PenguinScreen2 opened on its own does not \
+                 show the Deluxe textures; Play in the launcher does.",
+                self.short(),
+                t.display()
+            ),
+            _ => self.short(),
+        }
+    }
+}
+
+/// [`choose_textures`], returning what was done.
+pub fn choose_textures_with(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crate::Result<TexturesChoice> {
+    let theirs = own_data_root(emulator_data).map(|root| textures_root_of(&root));
+    let chosen = match folder {
+        Some(f) => {
+            let real = crate::first_run_ps2::canonical_plain(f).map_err(|_| crate::Error::player(NO_SUCH_TEXTURES_FOLDER))?;
+            if !real.is_dir() {
+                return Err(crate::Error::player(NO_SUCH_TEXTURES_FOLDER));
+            }
+            if real.ancestors().any(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case(serial))) {
+                return Err(crate::Error::player(IS_A_GAME_FOLDER));
+            }
+            let copy = emulator_data.parent().and_then(|p| crate::first_run_ps2::canonical_plain(p).ok());
+            if copy.is_some_and(|c| real.starts_with(&c)) {
+                return Err(crate::Error::player(TEXTURES_IN_THE_LAUNCHERS_COPY));
+            }
+            // Their PenguinScreen2's own textures folder is no choice at all.
+            if theirs.as_deref().is_some_and(|t| same_folder(t, &real)) {
+                None
+            } else {
+                Some(real)
+            }
+        }
+        None => None,
+    };
+    // Where the pack sits now (the launcher's own copy is moved from at Play
+    // whatever is chosen, so it needs no record).
+    let now = crate::mods::penguinscreen2::serial_textures_dir(emulator_data, serial);
+    let launcher = crate::mods::penguinscreen2::launcher_serial_textures_dir(emulator_data, serial);
+    let mut record = read_chosen(emulator_data);
+    record.textures = chosen.clone();
+    let next = chosen.clone().or_else(|| theirs.clone());
+    let pack_moves = !same_folder(&now, &launcher)
+        && crate::mods::penguinscreen2::holds_pack(&now)
+        && !next.as_deref().is_some_and(|n| same_folder(&now, &n.join(serial)));
+    if pack_moves {
+        record.previous_textures = now.parent().map(Path::to_path_buf);
+        record.previous = None;
+    } else if next.as_deref().is_some_and(|n| same_folder(&now, &n.join(serial))) {
+        // The pack is already where the choice points.
+        record.previous_textures = None;
+        record.previous = None;
+    }
+    write_chosen(emulator_data, &record)?;
+    Ok(TexturesChoice { chosen, theirs, pack_moves })
 }
 
 /// Said when the launcher's own copy of the emulator folder has no folder
@@ -175,12 +327,16 @@ pub fn choose(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crat
     }
     // Where the pack sits now: an earlier folder it has not left yet, else the
     // folder in use until now.
-    let holds = |root: &Path| holds_anything(&own_folder(root, "Textures", "textures").join(serial));
+    let holds = |root: &Path| crate::mods::penguinscreen2::holds_pack(&own_folder(root, "Textures", "textures").join(serial));
     let pack_at = match record.previous.clone() {
         Some(prev) if holds(&prev) => Some(prev),
         _ => now.clone().filter(|n| holds(n)),
     };
-    record.previous = pack_at.filter(|p| !next.as_deref().is_some_and(|n| same_folder(p, n)));
+    // A textures folder chosen for the pack ([`choose_textures`]) stays the
+    // folder in use: the pack does not follow the PenguinScreen2 folder.
+    if record.textures.is_none() {
+        record.previous = pack_at.filter(|p| !next.as_deref().is_some_and(|n| same_folder(p, n)));
+    }
     record.folder = chosen;
     write_chosen(emulator_data, &record)?;
     // The launcher's own conversion files leave the folder no longer in use
@@ -189,6 +345,21 @@ pub fn choose(emulator_data: &Path, folder: Option<&Path>, serial: &str) -> crat
         if let Err(e) = crate::mods::ps2_conversion::remove_all_own(&old, serial) {
             tracing::warn!("your earlier PenguinScreen2 folder: {e}");
         }
+    }
+    if let Some(t) = &record.textures {
+        return Ok(match &next {
+            Some(n) => format!(
+                "The launcher now uses the PenguinScreen2 folder {}. The texture pack stays in the textures folder you \
+                 chose for it, {}.",
+                n.display(),
+                t.display()
+            ),
+            None => format!(
+                "The launcher could not work out your usual PenguinScreen2 folder. The texture pack stays in the textures \
+                 folder you chose for it, {}.",
+                t.display()
+            ),
+        });
     }
     Ok(match (&next, &record.previous) {
         (Some(n), Some(_)) => format!(
@@ -219,13 +390,14 @@ pub fn set_move_problem(emulator_data: &Path, problem: Option<String>) -> crate:
 pub fn pack_waiting(emulator_data: &Path, serial: &str) -> Option<(PathBuf, PathBuf)> {
     let wanted = own_textures_root(emulator_data)?.join(serial);
     let now = crate::mods::penguinscreen2::serial_textures_dir(emulator_data, serial);
-    (!same_folder(&now, &wanted) && holds_anything(&now)).then_some((now, wanted))
+    (!same_folder(&now, &wanted) && crate::mods::penguinscreen2::holds_pack(&now)).then_some((now, wanted))
 }
 
 /// Forget the earlier folder once the pack has moved from it.
 pub fn clear_previous(emulator_data: &Path) -> crate::Result<()> {
     let mut record = read_chosen(emulator_data);
-    if record.previous.take().is_some() {
+    let had = record.previous.take().is_some();
+    if record.previous_textures.take().is_some() || had {
         write_chosen(emulator_data, &record)?;
     }
     Ok(())
@@ -340,9 +512,22 @@ pub fn textures_root_of(data_root: &Path) -> PathBuf {
     own_folder(data_root, "Textures", "textures")
 }
 
-/// The player's own textures folder (`[Folders] Textures`, default
-/// `textures`), or `None` when their data folder is not known.
+/// The textures folder the texture pack goes in: the one the player chose for
+/// it ([`choose_textures`]), else their PenguinScreen2's own
+/// ([`penguinscreen2_textures_root`]); `None` when neither is known.
 pub fn own_textures_root(emulator_data: &Path) -> Option<PathBuf> {
+    if !crate::mods::penguinscreen2::seeded("textures-ignored") {
+        if let Some(chosen) = read_chosen(emulator_data).textures {
+            return Some(chosen);
+        }
+    }
+    penguinscreen2_textures_root(emulator_data)
+}
+
+/// The player's own PenguinScreen2 textures folder, the one PenguinScreen2
+/// opened from its own shortcut loads from (`[Folders] Textures`, default
+/// `textures`), or `None` when their data folder is not known.
+pub fn penguinscreen2_textures_root(emulator_data: &Path) -> Option<PathBuf> {
     own_data_root(emulator_data).map(|root| textures_root_of(&root))
 }
 

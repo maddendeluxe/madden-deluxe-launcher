@@ -243,18 +243,20 @@ pub fn launcher_serial_textures_dir(emulator_data: &Path, serial: &str) -> PathB
     emulator_data.join("textures").join(serial)
 }
 
-/// The serial's textures folder in the player's earlier PenguinScreen2 folder,
-/// while the pack still sits there after they chose another one in Settings
-/// ([`crate::player_ps2::choose`]).
-fn previous_serial_textures_dir(emulator_data: &Path, serial: &str) -> Option<PathBuf> {
-    crate::player_ps2::previous_data_root(emulator_data).map(|root| crate::player_ps2::textures_root_of(&root).join(serial))
+/// The serial's textures folder the pack still sits in after the player chose
+/// another folder in Settings: the textures folder chosen before
+/// ([`crate::player_ps2::choose_textures`]) or the one in their earlier
+/// PenguinScreen2 folder ([`crate::player_ps2::choose`]), with words for it.
+fn previous_serial_textures_dir(emulator_data: &Path, serial: &str) -> Option<(PathBuf, &'static str)> {
+    crate::player_ps2::previous_pack_dir(emulator_data, serial)
 }
 
 /// The serial's textures folder the launcher and its PenguinScreen2 use: the
 /// player's own PenguinScreen2 textures folder (`<own textures>/<serial>`,
 /// [`crate::player_ps2::own_textures_root`]: the folder they chose in
 /// Settings, else the usual one), so PenguinScreen2 opened from its own
-/// shortcut finds the same pack. Until
+/// shortcut finds the same pack; or the textures folder they chose for the
+/// pack in Settings ([`crate::player_ps2::choose_textures`]). Until
 /// [`move_to_own_folder`] has moved it, the folder the pack still sits in: the
 /// launcher's own copy ([`launcher_serial_textures_dir`]) or the player's
 /// earlier folder. The launcher's own copy too when the player's folder is not
@@ -265,7 +267,7 @@ pub fn serial_textures_dir(emulator_data: &Path, serial: &str) -> PathBuf {
     if holds_anything(&launcher) || seeded("pack-stays") {
         return launcher;
     }
-    if let Some(prev) = previous_serial_textures_dir(emulator_data, serial).filter(|p| holds_anything(p)) {
+    if let Some((prev, _)) = previous_serial_textures_dir(emulator_data, serial) {
         return prev;
     }
     match crate::player_ps2::own_textures_root(emulator_data) {
@@ -281,17 +283,148 @@ pub fn textures_root_in_use(emulator_data: &Path, serial: &str) -> PathBuf {
     dir.parent().map(Path::to_path_buf).unwrap_or(dir)
 }
 
-/// Move a serial's textures folder into the player's own PenguinScreen2
-/// folder, once: from the launcher's own copy (a pack installed before), else
-/// from the player's earlier folder (after they chose another in Settings).
-/// Done only when the source holds anything, the player's folder is known, and
-/// its `<serial>` folder is missing or empty (a pack of the player's own there
-/// is never touched, and the launcher keeps using the source). A rename when
-/// both are on one drive; across drives, [`copy_across`]: copied, checked file
-/// by file, put in place, and only then removed from the source. Anything that
-/// fails leaves the source as it was. Call it while no emulator and no texture
-/// downloader runs. `None` when there was nothing to do; else one sentence for
-/// the log. A move that did not happen is also kept for the window
+/// Whether `base` is a Deluxe texture pack's base name (`madden09deluxe`, or
+/// `madden09deluxe-<version>`).
+fn is_deluxe_base(base: &str) -> bool {
+    is_pack_base(base) && (base == DELUXE_PACK_NAME || base.strip_prefix(DELUXE_PACK_NAME).is_some_and(|rest| rest.starts_with('-')))
+}
+
+/// Whether the downloader's install record is in `<serial_dir>/<base>/`.
+fn has_install_record(serial_dir: &Path, base: &str) -> bool {
+    std::fs::symlink_metadata(serial_dir.join(base).join(crate::kept_versions::PACK_INSTALL_RECORD)).is_ok_and(|m| m.is_file())
+}
+
+/// The names directly in a folder, sorted; none when it cannot be read.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// The parts of a game's textures folder (`<textures>/<serial>/`) that are a
+/// PenguinScreen2 texture pack install: the only things in it the launcher
+/// counts as "the pack" and ever moves. They are each Deluxe pack folder in
+/// `replacements/` (PenguinScreen2 loads a `<base>--v<version>` folder there
+/// and never the loose files beside it), each such pack's side folder
+/// (`<base>/`: MODS, the install record), and the folders a version prune or
+/// a move set aside (`launcher-kept_*`). A pack folder or a side folder
+/// counts when its base is a Deluxe pack name or the downloader's install
+/// record is in the side folder.
+///
+/// Anything else in the folder is another program's or the player's: a pack
+/// in the layout the downloader installs for PCSX2 (loose in
+/// `replacements/`, `MODS/` and the JSGME files beside it), a pack of the
+/// player's own, their own files. A textures folder can be shared with PCSX2,
+/// so none of that is the launcher's to move.
+///
+/// Paths relative to `serial_dir`: the side and set-aside folders first, the
+/// pack folders last, so a move that was interrupted never leaves a pack
+/// folder waiting behind what belongs to it.
+pub(crate) fn pack_entries(serial_dir: &Path) -> Vec<PathBuf> {
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let ours = |base: &str| is_deluxe_base(base) || has_install_record(serial_dir, base);
+    let mut entries = Vec::new();
+    for name in names_in(serial_dir) {
+        if real_dir(&serial_dir.join(&name)) && (name.starts_with("launcher-kept_") || (is_pack_base(&name) && ours(&name))) {
+            entries.push(PathBuf::from(name));
+        }
+    }
+    let replacements = serial_dir.join("replacements");
+    for name in names_in(&replacements) {
+        if is_pack_folder_name(&name) && real_dir(&replacements.join(&name)) && ours(&pack_base_of(Path::new(&name))) {
+            entries.push(Path::new("replacements").join(name));
+        }
+    }
+    entries
+}
+
+/// Whether a game's textures folder holds a pack of the launcher's
+/// ([`pack_entries`]). A folder that holds only other things (a PCSX2-layout
+/// pack, the player's own textures) holds no pack: nothing there waits to
+/// move, and a new folder choice takes effect at once.
+pub(crate) fn holds_pack(serial_dir: &Path) -> bool {
+    if seeded("anything-is-a-pack") {
+        return holds_anything(serial_dir);
+    }
+    !pack_entries(serial_dir).is_empty()
+}
+
+/// Whether `serial_dir` holds nothing but the launcher's pack (`entries`,
+/// from [`pack_entries`]) and hidden files in `replacements/` (a lock): then
+/// the whole folder can move in one step.
+fn holds_only_the_pack(serial_dir: &Path, entries: &[PathBuf]) -> bool {
+    let is_entry = |rel: PathBuf| entries.contains(&rel);
+    names_in(serial_dir).into_iter().all(|n| n == "replacements" || is_entry(PathBuf::from(n)))
+        && names_in(&serial_dir.join("replacements")).into_iter().all(|n| n.starts_with('.') || is_entry(Path::new("replacements").join(n)))
+}
+
+/// Whether putting `entries` into the game's textures folder `to` would mix
+/// packs: a name of theirs is already there, another version of a pack that
+/// is moving is there, or a named pack that is not the launcher's is there
+/// (PenguinScreen2 loads a lone unnamed pack; a second one beside it would
+/// stop that). Loose files and other folders there are no obstacle:
+/// PenguinScreen2 does not load them, and the texture downloader installs a
+/// pack beside them the same way.
+fn would_mix(to: &Path, entries: &[PathBuf]) -> bool {
+    if entries.iter().any(|e| std::fs::symlink_metadata(to.join(e)).is_ok()) {
+        return true;
+    }
+    let moving: BTreeSet<String> = entries.iter().filter(|e| e.starts_with("replacements")).map(|e| pack_base_of(e)).collect();
+    names_in(&to.join("replacements")).into_iter().filter(|n| is_pack_folder_name(n)).any(|n| {
+        let base = pack_base_of(Path::new(&n));
+        moving.contains(&base) || !(is_deluxe_base(&base) || has_install_record(to, &base))
+    })
+}
+
+/// Move the launcher's pack (`entries`, relative) from one game's textures
+/// folder to another, one entry at a time, leaving everything else in the
+/// source where it is. Each entry is a rename on one drive, and across drives
+/// [`copy_across`] (copied, checked, put in place, then removed from the
+/// source). A failure stops there: what has moved stays moved, the rest
+/// stays in the source, and the next call goes on from it. How it moved, or
+/// why it stopped.
+fn move_entries(from: &Path, to: &Path, entries: &[PathBuf]) -> std::result::Result<&'static str, String> {
+    let mut how = "moved";
+    for rel in entries {
+        let (src, dst) = (from.join(rel), to.join(rel));
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{} could not be made: {e}", parent.display()))?;
+        }
+        let renamed = if forced_across() { Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices)) } else { std::fs::rename(&src, &dst) };
+        match renamed {
+            Ok(()) => {}
+            Err(e) if crosses_devices(&e) && !seeded("no-cross-copy") => {
+                copy_across(&src, &dst)?;
+                how = "copied to the other drive and moved";
+            }
+            Err(e) => return Err(format!("{}: {e}", rel.display())),
+        }
+    }
+    // The folders the pack leaves empty go; anything else there stays.
+    let _ = std::fs::remove_dir(from.join("replacements"));
+    let _ = std::fs::remove_dir(from);
+    Ok(how)
+}
+
+/// Move the texture pack into the folder it goes in (the player's own
+/// PenguinScreen2 textures folder, or the one they chose), once: from the
+/// launcher's own copy (a pack installed before), else from the folder it
+/// was in before the player chose another in Settings.
+///
+/// From the launcher's own copy the whole `<serial>` folder moves, and only
+/// into a folder that is missing or empty. From a folder of the player's,
+/// only the launcher's pack moves ([`pack_entries`]): that folder may be
+/// shared with PCSX2 or hold the player's own textures, which stay where they
+/// are; the pack goes in beside what the new folder holds unless that would
+/// mix packs ([`would_mix`]), and then the launcher keeps using the source.
+///
+/// A rename when both are on one drive; across drives, [`copy_across`]:
+/// copied, checked file by file, put in place, and only then removed from the
+/// source. Anything that fails leaves what has not moved where it was. Call
+/// it while no emulator and no texture downloader runs. `None` when there
+/// was nothing to do; else one sentence for the log. A move that did not
+/// happen is also kept for the window
 /// ([`crate::player_ps2::set_move_problem`]).
 pub fn move_to_own_folder(emulator_data: &Path, serial: &str) -> Option<String> {
     let outcome = move_to_own_folder_inner(emulator_data, serial);
@@ -311,12 +444,12 @@ fn move_to_own_folder_inner(emulator_data: &Path, serial: &str) -> Option<(bool,
         return None;
     }
     let launcher = launcher_serial_textures_dir(emulator_data, serial);
-    let (from, from_previous) = if holds_anything(&launcher) {
-        (launcher, false)
+    let (from, from_previous, what) = if holds_anything(&launcher) {
+        (launcher, false, "the launcher's folder")
     } else {
         match previous_serial_textures_dir(emulator_data, serial) {
-            Some(prev) if holds_anything(&prev) => (prev, true),
-            _ => {
+            Some((prev, what)) => (prev, true, what),
+            None => {
                 // Nothing left to move from an earlier folder: forget it.
                 let _ = crate::player_ps2::clear_previous(emulator_data);
                 return None;
@@ -330,11 +463,26 @@ fn move_to_own_folder_inner(emulator_data: &Path, serial: &str) -> Option<(bool,
         }
         return None;
     }
-    let what = if from_previous { "your earlier PenguinScreen2 folder" } else { "the launcher's folder" };
-    let stays = "PenguinScreen2 opened on its own does not show the Deluxe textures until it moves; Play in the launcher still does.";
-    if holds_anything(&to) {
+    // A textures folder the player chose that is not their PenguinScreen2's own:
+    // PenguinScreen2 opened on its own does not look there, moved or not.
+    let chosen_elsewhere = crate::player_ps2::textures_chosen(emulator_data)
+        && !crate::player_ps2::penguinscreen2_textures_root(emulator_data)
+            .is_some_and(|t| to.parent().is_some_and(|p| crate::player_ps2::same_folder(p, &t)));
+    let stays = if chosen_elsewhere {
+        "Play in the launcher still shows the Deluxe textures from there."
+    } else {
+        "PenguinScreen2 opened on its own does not show the Deluxe textures until it moves; Play in the launcher still does."
+    };
+    // From the launcher's own copy the whole folder moves, into an empty place.
+    // From a folder of the player's only the pack does: on its own and into
+    // an empty place that is still the whole folder; else entry by entry.
+    let entries = if from_previous { pack_entries(&from) } else { Vec::new() };
+    let whole = !from_previous || (holds_only_the_pack(&from, &entries) && !holds_anything(&to));
+    let mixes = if from_previous { would_mix(&to, &entries) } else { holds_anything(&to) };
+    if mixes {
+        let there = if chosen_elsewhere { "the textures folder you chose" } else { "the PenguinScreen2 folder" };
         return Some((false, format!(
-            "The texture pack stays in {what} {}: the PenguinScreen2 folder {} already holds textures for this game, \
+            "The texture pack stays in {what} {}: {there} {} already holds textures for this game, \
              and the launcher does not mix the two. {stays}",
             from.display(),
             to.display()
@@ -345,24 +493,38 @@ fn move_to_own_folder_inner(emulator_data: &Path, serial: &str) -> Option<(bool,
             return Some((false, format!("The texture pack stays in {what} {}: {} could not be made ({e}). {stays}", from.display(), parent.display())));
         }
     }
-    // An empty folder of that name is in the way of the rename.
-    if to.is_dir() {
-        let _ = std::fs::remove_dir(&to);
-    }
-    let renamed = if forced_across() { Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices)) } else { std::fs::rename(&from, &to) };
-    let moved = match renamed {
-        Ok(()) => Ok("moved"),
-        Err(e) if crosses_devices(&e) && !seeded("no-cross-copy") => copy_across(&from, &to).map(|()| "copied to the other drive and moved"),
-        Err(e) => Err(e.to_string()),
+    let moved = if whole {
+        // An empty folder of that name is in the way of the rename.
+        if to.is_dir() {
+            let _ = std::fs::remove_dir(&to);
+        }
+        let renamed = if forced_across() { Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices)) } else { std::fs::rename(&from, &to) };
+        match renamed {
+            Ok(()) => Ok("moved"),
+            Err(e) if crosses_devices(&e) && !seeded("no-cross-copy") => copy_across(&from, &to).map(|()| "copied to the other drive and moved"),
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        move_entries(&from, &to, &entries)
     };
     match moved {
         Ok(how) => {
             if from_previous {
                 let _ = crate::player_ps2::clear_previous(emulator_data);
             }
+            // What was not the launcher's stays in the folder the pack left.
+            let left = if !whole && holds_anything(&from) { " Everything else in that folder was left where it is." } else { "" };
+            if chosen_elsewhere {
+                return Some((true, format!(
+                    "The texture pack {how} from {what} {} to the textures folder you chose, {}. PenguinScreen2 \
+                     opened on its own does not look there; Play in the launcher does.{left}",
+                    from.display(),
+                    to.display()
+                )));
+            }
             Some((true, format!(
                 "The texture pack {how} from {what} {} to your PenguinScreen2 folder {}, so PenguinScreen2 opened \
-                 on its own finds it too.",
+                 on its own finds it too.{left}",
                 from.display(),
                 to.display()
             )))
@@ -1378,13 +1540,16 @@ pub fn conversion_pack_value(base: &str) -> String {
     base.to_string()
 }
 
-/// The JSGME `MODS/` folder: the one the settings name, else the one beside
-/// the folder the downloader installed into, else `textures/<serial>/MODS`.
+/// The JSGME `MODS/` folder: the one the texture downloader keeps beside the
+/// pack in use ([`default_mods_dir`]), so the mods offered and applied are
+/// always that pack's own. Only a folder named outright on the command line
+/// (`texture_mods_dir`) replaces it. An earlier setting (1.0.0's "Texture pack
+/// folder") read the mods from another install's folder: the Mods page then
+/// listed, and Play applied, mods that did not belong to the pack in use.
 pub fn mods_root(settings: &crate::settings::Settings, emulator_data: &Path, serial: &str, base: &str) -> PathBuf {
-    match (&settings.texture_mods_dir, &settings.texture_install_dir) {
-        (Some(dir), _) => dir.clone(),
-        (None, Some(installed)) => installed.join(serial).join(DELUXE_MODS_DIR),
-        (None, None) => default_mods_dir(emulator_data, serial, base),
+    match &settings.texture_mods_dir {
+        Some(dir) => dir.clone(),
+        None => default_mods_dir(emulator_data, serial, base),
     }
 }
 
