@@ -27,6 +27,9 @@
   pack, and loose textures of your own went along too. A folder that holds no pack of the launcher's has nothing to
   move, so the new folder is used at once. The pack goes in beside loose textures the new folder already holds, and
   still never beside another named pack. 1.0.0 had the old behaviour when "Your PenguinScreen2 folder" was changed.
+- **The reason an action did nothing stays on the page.** When Play or a folder button is refused, for example because
+  PenguinScreen2 is already running, the window now keeps the reason on the page. In 1.0.0 the page cleared it at once,
+  so the button seemed to do nothing.
 
 ## 1.0.0: first release
 

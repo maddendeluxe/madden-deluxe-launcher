@@ -48,8 +48,11 @@ async function rosterCard() {
   $("note").textContent = typeof r === "string" ? r : "";
 }
 
-async function run(cmd, args, button) {
-  showError(null);
+// Run one command. An action clears the error line when it starts; a refresh
+// after it (`keepError`) leaves the error the action just showed, which is
+// often the only word of why it did nothing (a refused Play).
+async function run(cmd, args, button, keepError) {
+  if (!keepError) showError(null);
   if (button) { button.disabled = true; button.dataset.label = button.textContent; button.textContent = "Working…"; }
   try {
     // A command that installs the roster card may answer with the ejected
@@ -347,5 +350,5 @@ $("roster-card").addEventListener("click", async () => {
   const b = $("roster-card"); $("roster-note").textContent = "Installing the release's roster card…";
   const r = await run("m09_roster_card", {}, b); $("roster-note").textContent = typeof r === "string" ? r : "Not installed. The reason is shown below.";
 });
-async function refresh() { await run("m09_state"); }
+async function refresh() { await run("m09_state", {}, null, true); }
 refresh();
