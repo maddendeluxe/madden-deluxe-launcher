@@ -97,6 +97,11 @@ pub struct Settings {
     /// version. A version not listed uses `madden09deluxe-<version slug>`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub texture_packs: std::collections::BTreeMap<String, String>,
+    /// The graphics set the player chose in Settings, by name
+    /// ([`crate::graphics::Preset::id`]). Unset, or a name this launcher does
+    /// not know: the default set ([`crate::graphics::DEFAULT`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics: Option<String>,
 }
 
 /// One of the three overridable paths.
@@ -141,6 +146,7 @@ impl Default for Settings {
             texture_mods: Vec::new(),
             texture_mods_dir: None,
             texture_packs: Default::default(),
+            graphics: None,
         }
     }
 }

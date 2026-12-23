@@ -1,7 +1,21 @@
 # Release notes
 
-## 1.0.1: the texture pack folder
+## 1.0.1: texture updates, graphics, and the texture pack folder
 
+- **Texture updates.** When the Madden Deluxe team updates the textures, the Play page and Settings say an update is
+  available, and Update textures opens the texture downloader on Sync, which downloads only the files that changed. The
+  launcher checks at most every 30 minutes, and never while you play.
+- **Textures for a new Deluxe version.** When the version you play has no texture pack but another version has one,
+  Move textures here gives that pack to the version you play, and the texture downloader updates it, downloading only
+  what changed instead of the whole pack. The other version then plays without textures until you move them back. When
+  the team says a version needs newer textures than yours, Play asks you to update them first.
+- Both need a texture downloader whose Sync works without a GitHub token. With an older one the launcher says so and
+  changes nothing.
+- **Graphics: Performance or Steam Deck.** Settings has a Graphics choice. Performance is the Madden Deluxe team's
+  settings for a strong PC, at four times the resolution. Steam Deck uses twice the resolution and is the launcher's
+  choice until you pick one; its values are a first guess until the team's own Steam Deck settings arrive. The
+  launcher writes them for its own copy of PenguinScreen2 at every Play. A setting you change in PenguinScreen2 itself
+  stays as you set it.
 - **Choose where the texture pack goes.** Settings shows the folder the texture pack goes in, beside the Texture
   downloader button, and where that folder comes from. Change folder picks another one: the texture downloader then
   installs there and Play loads the pack from there. When it is not your PenguinScreen2's own textures folder,

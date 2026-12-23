@@ -116,6 +116,13 @@ pub struct StateView {
     pack_waiting_note: Option<String>,
     /// The next Play moves the pack first (it may take a minute across drives).
     pack_move_pending: bool,
+    /// The graphics set Play writes (`performance` or `steam-deck`), whether
+    /// the player chose it, what it does, and the settings that stay the
+    /// player's because they set them in PenguinScreen2 itself.
+    graphics: String,
+    graphics_chosen: bool,
+    graphics_about: String,
+    graphics_kept: Option<String>,
     mods: Vec<ModView>,
     mods_note: Option<String>,
     /// The folders version prunes set aside, read only.
@@ -124,6 +131,11 @@ pub struct StateView {
     deluxe_kept: Vec<DeluxeKeptView>,
     downloader: Option<String>,
     cards_folder: String,
+    /// Texture-release design D1/D5: when the playing version has no texture
+    /// pack and one other Deluxe version has, that pack's name, and a sentence
+    /// offering to move it here ([`texture_carry`]).
+    texture_carry_from: Option<String>,
+    texture_carry_note: Option<String>,
 }
 
 /// The Deluxe version that plays, and its disc: the disc in Settings when one
@@ -211,6 +223,9 @@ fn state(p: &Platform) -> Result<StateView, String> {
         .map(|(v, disc)| DeluxeKeptView { plays: image.as_ref() == Some(&disc), version: v, disc: disc.display().to_string() })
         .collect();
     let pack_folder = pack_folder_view(&managed.join("PenguinScreen2"));
+    let carry = texture_carry(p, &settings, version.as_deref(), &data);
+    let (graphics, graphics_chosen) = mdl_core::graphics::chosen(settings.graphics.as_deref());
+    let graphics_kept = graphics_kept_note(&managed.join("PenguinScreen2"), graphics);
     Ok(StateView {
         stage,
         position,
@@ -246,13 +261,46 @@ fn state(p: &Platform) -> Result<StateView, String> {
         pack_layout_note: layout_note,
         pack_waiting_note: pack_waiting_note(&managed.join("PenguinScreen2")),
         pack_move_pending: mdl_core::player_ps2::pack_waiting(&managed.join("PenguinScreen2"), PROFILE.game_id).is_some(),
+        graphics: graphics.id().to_string(),
+        graphics_chosen,
+        graphics_about: graphics.describe().to_string(),
+        graphics_kept,
         mods,
         mods_note,
         kept_mods: kept_mods(p),
         deluxe_kept,
         downloader: mdl_core::texture_downloader::installed(&mdl_core::texture_downloader::root(&data)).map(|i| i.tag),
         cards_folder: first_run_ps2::managed_cards_dir(&managed).display().to_string(),
+        texture_carry_from: carry.0,
+        texture_carry_note: carry.1,
     })
+}
+
+/// The sentence naming the graphics settings that stay the player's: what
+/// the next Play would leave in the launcher's copy of PenguinScreen2's
+/// settings file, by the record beside it.
+fn graphics_kept_note(emulator_data: &Path, preset: mdl_core::graphics::Preset) -> Option<String> {
+    let inis = emulator_data.join("inis");
+    let text = std::fs::read_to_string(inis.join("PenguinScreen2.ini")).ok()?;
+    let doc = mdl_core::ini::IniDocument::parse(&text);
+    let record = mdl_core::graphics::Record::load(&inis.join(mdl_core::graphics::RECORD_FILE));
+    mdl_core::graphics::kept_sentence(&mdl_core::graphics::plan(&doc, &record, preset).players)
+}
+
+/// "Graphics" in Settings: the set the next Play writes, Performance or
+/// Steam Deck. Kept in the launcher's settings file; a setting the player set
+/// in PenguinScreen2 itself stays theirs.
+#[tauri::command]
+pub async fn m09_graphics(preset: String) -> Result<String, String> {
+    blocking(move |p| {
+        let chosen = mdl_core::graphics::Preset::from_id(&preset).ok_or_else(|| "That is not a graphics choice.".to_string())?;
+        let path = settings_file(p)?;
+        let mut settings = mdl_core::settings::Settings::load(&path).map_err(s)?;
+        settings.graphics = Some(chosen.id().to_string());
+        settings.save(&path).map_err(s)?;
+        Ok(format!("{} is chosen. It takes effect the next time you press Play.", chosen.label()))
+    })
+    .await
 }
 
 fn settings_file(p: &Platform) -> Result<PathBuf, String> {
@@ -891,6 +939,9 @@ pub(crate) fn held_as_game_session<T>(run: impl FnOnce() -> Result<T, String>) -
 /// The BIOS folder is not passed, so a folder PenguinScreen2 adopted since
 /// first run (its `~/PS2-BIOS` drop folder) is left as the emulator wrote it.
 pub fn play_blocking(p: &Platform) -> Result<String, String> {
+    if let Some(why) = texture_below_minimum(p) {
+        return Err(why);
+    }
     let (emu, image) = play_inputs(p)?;
     let req = first_run_ps2::launch_request(PROFILE, &emu, &image, None, false);
     match held_as_game_session(|| Session::run(p, &req).map_err(s))? {
@@ -1160,6 +1211,204 @@ pub async fn m09_own_ps2_folder(path: Option<String>) -> Result<String, String> 
     .await
 }
 
+/// The serial's texture folder in use (`<textures>/<serial>`): the player's own
+/// PenguinScreen2 folder, or the launcher's own while a pack still waits there.
+fn textures_serial_dir(p: &Platform) -> Result<PathBuf, String> {
+    let emulator_data = mdl_core::session::managed_penguinscreen2_dir(p).map_err(s)?.join("PenguinScreen2");
+    Ok(mdl_core::mods::penguinscreen2::textures_root_in_use(&emulator_data, PROFILE.game_id).join(PROFILE.game_id))
+}
+
+/// Texture-release design D1/D5: when the playing version has no texture pack
+/// and exactly one other Deluxe version has one, that pack's name and the
+/// sentence offering to move it here. Reads folders only.
+fn texture_carry(
+    p: &Platform,
+    settings: &mdl_core::settings::Settings,
+    version: Option<&str>,
+    data: &Path,
+) -> (Option<String>, Option<String>) {
+    use mdl_core::mods::penguinscreen2 as pack;
+    let Some(v) = version else { return (None, None) };
+    let Ok(serial) = textures_serial_dir(p) else { return (None, None) };
+    let base = pack::pack_base_for(settings, v);
+    let Some(from) = mdl_core::texture_releases::carry_source(&serial, &base) else { return (None, None) };
+    // Name the other pack by its Deluxe version when a kept version uses it; only
+    // then is there a version left without textures to mention.
+    let from_version = mdl_core::kept_versions::kept_discs(data, PROFILE)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(kv, _)| kv)
+        .find(|kv| pack::pack_base_for(settings, kv) == from);
+    let (whose, left) = match &from_version {
+        Some(kv) => (format!("for Deluxe {kv}"), format!(" Deluxe {kv} then plays without textures until you move them back.")),
+        None => (format!("in the pack {from}"), String::new()),
+    };
+    let note = format!(
+        "Deluxe {v} has no texture pack yet. The textures you have are {whose}. Move textures here gives them to Deluxe {v} and opens the texture downloader to update them; it downloads only the files that changed.{left} You can also play Deluxe {v} without textures."
+    );
+    (Some(from), Some(note))
+}
+
+/// What the texture check found for the playing version's pack, for the Play
+/// page and Settings. Every field is empty when there is nothing to say.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TextureCheckView {
+    /// The team's `main` moved on and changed texture files (design D3, D4).
+    update: Option<String>,
+    /// The installed textures are older than the version's minimum (D2); Play
+    /// refuses until they are updated.
+    below_minimum: Option<String>,
+    /// Why part of the check could not be made; said quietly, never a refusal.
+    note: Option<String>,
+}
+
+/// The last texture check: when, for which version, pack and installed commit,
+/// and what it found. A Sync changes the commit, so it is checked again then.
+struct TextureCheck {
+    at: std::time::Instant,
+    key: String,
+    view: TextureCheckView,
+}
+static TEXTURE_CHECK: std::sync::Mutex<Option<TextureCheck>> = std::sync::Mutex::new(None);
+/// GitHub allows 60 requests an hour without a token; a check takes one to three.
+const TEXTURE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// The playing version, its pack's install record (commit and release) and the
+/// key a texture check is kept under. `None` when no version or no installed pack.
+fn texture_check_subject(p: &Platform) -> Result<Option<(String, String, String, String)>, String> {
+    let settings = load_settings(p)?;
+    let Some(v) = playing(p, &open_flow(p)?.summary(), &settings)?.0 else { return Ok(None) };
+    let base = mdl_core::mods::penguinscreen2::pack_base_for(&settings, &v);
+    let side = textures_serial_dir(p)?.join(&base);
+    let Some((commit, release)) = mdl_core::kept_versions::installed_release(&side) else { return Ok(None) };
+    let key = format!("{v}|{base}|{commit}|{release}");
+    Ok(Some((v, commit, release, key)))
+}
+
+/// Check the playing version's textures against the team's minimum and the
+/// newest textures on `main`, at most every 30 minutes for the same pack and
+/// commit. Called by the page after it is drawn; never blocks anything.
+#[tauri::command]
+pub async fn m09_texture_check() -> Result<TextureCheckView, String> {
+    blocking(|p| {
+        let Some((v, commit, release, key)) = texture_check_subject(p)? else { return Ok(TextureCheckView::default()) };
+        if let Some(c) = TEXTURE_CHECK.lock().map_err(s)?.as_ref() {
+            if c.key == key && c.at.elapsed() < TEXTURE_CHECK_EVERY {
+                return Ok(c.view.clone());
+            }
+        }
+        let view = texture_check_now(&v, &commit, &release);
+        *TEXTURE_CHECK.lock().map_err(s)? = Some(TextureCheck { at: std::time::Instant::now(), key, view: view.clone() });
+        Ok(view)
+    })
+    .await
+}
+
+fn texture_check_now(v: &str, commit: &str, release: &str) -> TextureCheckView {
+    use mdl_core::texture_releases as tr;
+    let mut view = TextureCheckView::default();
+    let mut notes: Vec<String> = Vec::new();
+    let Some(url) = PROFILE.update_chain_url else { return view };
+    let chain = match mdl_core::update_chain::fetch(url) {
+        Ok(c) => c,
+        Err(e) => {
+            view.note = Some(format!("The Deluxe update list could not be read, so the textures were not checked: {e}"));
+            return view;
+        }
+    };
+    let http = mdl_core::net::UreqHttp::new(&format!("Madden Deluxe Launcher/{}", mdl_core::build_version()));
+    if let Some(cv) = chain.versions.iter().find(|c| c.version.trim() == v.trim()) {
+        match cv.min_textures_commit() {
+            Ok(Some(min)) => match tr::standing(&http, &min, commit) {
+                Ok(tr::Standing::Below) => {
+                    view.below_minimum = Some(format!(
+                        "Deluxe {v} needs newer textures than the ones installed. Press Update textures before you play; the texture downloader downloads only the files that changed."
+                    ))
+                }
+                Ok(tr::Standing::NewEnough) => {}
+                Err(e) => notes.push(format!("Whether the textures are new enough for Deluxe {v} could not be checked: {e}")),
+            },
+            Ok(None) => {}
+            Err(bad) => notes.push(format!("The Deluxe update list names a texture minimum the launcher cannot read ({bad})")),
+        }
+    }
+    if release == tr::PLAYERS_BRANCH && chain.latest_version.trim() == v.trim() {
+        match tr::check_update(&http, commit, tr::PLAYERS_BRANCH) {
+            Ok(found) => view.update = tr::update_sentence(&found),
+            Err(e) => notes.push(format!("Whether a texture update is available could not be checked: {e}")),
+        }
+    }
+    if !notes.is_empty() {
+        view.note = Some(notes.join(" "));
+    }
+    view
+}
+
+/// Design D2: Play refuses while the last texture check for exactly the
+/// installed commit found it below the version's minimum. Reads what the page's
+/// check kept; Play itself asks no one, so it works offline.
+fn texture_below_minimum(p: &Platform) -> Option<String> {
+    let (_, _, _, key) = texture_check_subject(p).ok()??;
+    let kept = TEXTURE_CHECK.lock().ok()?;
+    let c = kept.as_ref()?;
+    (c.key == key).then(|| c.view.below_minimum.clone()).flatten()
+}
+
+/// Design D1/D5: move the one other Deluxe version's texture pack to the
+/// playing version and open the texture downloader on Sync, set to this
+/// version's release. Refused with nothing moved when the downloader's Sync
+/// would ask for a GitHub token, when PenguinScreen2 is open, or when the move
+/// itself is refused.
+#[tauri::command]
+pub async fn m09_texture_carry() -> Result<String, String> {
+    blocking(|p| {
+        use mdl_core::mods::penguinscreen2 as pack;
+        use mdl_core::texture_downloader as td;
+        let _guard = crate::LaunchGuard::acquire()?;
+        let settings = load_settings(p)?;
+        let sum = open_flow(p)?.summary();
+        let v = playing(p, &sum, &settings)?.0.ok_or("Build a Deluxe version first.")?;
+        let base = pack::pack_base_for(&settings, &v);
+        let serial = textures_serial_dir(p)?;
+        let from = mdl_core::texture_releases::carry_source(&serial, &base)
+            .ok_or_else(|| format!("There is no other version's texture pack to move to Deluxe {v}; nothing was moved."))?;
+        // The downloader first: only one whose Sync needs no GitHub token is sent to Sync.
+        let asset = td::asset_name(PROFILE).ok_or_else(|| td::no_asset_sentence(PROFILE))?;
+        let root = td::root(&p.paths.data_root().map_err(s)?);
+        let http = mdl_core::net::UreqHttp::new(&format!("Madden Deluxe Launcher/{}", mdl_core::build_version()));
+        let ready = td::ensure_latest(&http, &root, asset).map_err(|e| format!("The texture downloader could not be made ready, so nothing was moved: {e}"))?;
+        if !td::abilities(&ready.installed).map_err(s)?.syncs_without_token {
+            return Err(format!(
+                "The texture downloader {} asks for a GitHub token to update textures, so the launcher moved nothing. A newer release of the texture downloader will not; until then you can play Deluxe {v} without textures.",
+                ready.installed.tag
+            ));
+        }
+        let chain = match PROFILE.update_chain_url {
+            Some(url) => Some(mdl_core::update_chain::fetch(url).map_err(|e| {
+                format!("The Deluxe update list could not be read, so the texture release for Deluxe {v} is not known; nothing was moved: {e}")
+            })?),
+            None => None,
+        };
+        let newest = chain.as_ref().map(|c| c.latest_version.clone()).unwrap_or_default();
+        let pinned = chain.as_ref().and_then(|c| c.min_textures_for(&v));
+        let textures = serial.parent().map(Path::to_path_buf).ok_or("The texture folder is not known.")?;
+        let args = td::request_for(true, &textures, Some(&v), &newest, pinned.as_deref(), &settings)
+            .ok_or_else(|| format!("Deluxe {v} has no texture release to name, so nothing was moved."))?;
+        if let Some(runtime) = settings.runtime_exe.clone().or(sum.emulator.clone()) {
+            mdl_core::runtime::ensure_emulator_idle(&runtime, mdl_core::game_profile::Emulator::PenguinScreen2).map_err(s)?;
+        }
+        mdl_core::texture_releases::carry_pack(&serial, &from, &base).map_err(s)?;
+        td::start(&ready.installed, &args).map_err(|e| {
+            format!("The textures were moved to Deluxe {v}, but the texture downloader did not start ({e}). Press Update textures to update them.")
+        })?;
+        let release = td::release_words(&td::pack_ref_for(&v, &newest, pinned.as_deref()).unwrap_or_default());
+        Ok(format!(
+            "The textures were moved to Deluxe {v}. The texture downloader is open on Sync, set to the team's {release}: press Run Sync, and it downloads only the files that changed."
+        ))
+    })
+    .await
+}
+
 /// The "Texture downloader" button: fetch the downloader's newest release
 /// from its own GitHub releases (GitHub's sha256 digest checked, each version
 /// kept in its own folder, the older one retired only once the new one is in
@@ -1193,7 +1442,8 @@ pub async fn m09_texture_downloader() -> Result<String, String> {
                 None => return Err(s(e)),
             },
         };
-        let takes = mdl_core::texture_downloader::takes_request(&ready.installed).map_err(s)?;
+        let abilities = mdl_core::texture_downloader::abilities(&ready.installed).map_err(s)?;
+        let takes = abilities.takes_request;
         let settings = load_settings(p)?;
         let version = playing(p, &open_flow(p)?.summary(), &settings)?.0;
         // The textures folder in use: the player's own PenguinScreen2 folder,
@@ -1203,31 +1453,43 @@ pub async fn m09_texture_downloader() -> Result<String, String> {
         let textures = mdl_core::mods::penguinscreen2::textures_root_in_use(&emulator_data, PROFILE.game_id);
         // Which texture release a version takes depends on whether it is the
         // newest Deluxe version, which only the team's update chain says.
-        let newest = match (takes && version.is_some(), PROFILE.update_chain_url) {
-            (true, Some(url)) => mdl_core::update_chain::fetch(url)
-                .map_err(|e| format!("The Deluxe update list could not be read, so the texture release for your version is not known: {e}"))?
-                .latest_version,
-            _ => String::new(),
+        let chain = match (takes && version.is_some(), PROFILE.update_chain_url) {
+            (true, Some(url)) => Some(mdl_core::update_chain::fetch(url).map_err(|e| {
+                format!("The Deluxe update list could not be read, so the texture release for your version is not known: {e}")
+            })?),
+            _ => None,
         };
-        if let Some(args) = mdl_core::texture_downloader::request_for(takes, &textures, version.as_deref(), &newest, &settings) {
+        let newest = chain.as_ref().map(|c| c.latest_version.clone()).unwrap_or_default();
+        let pinned = chain.as_ref().zip(version.as_deref()).and_then(|(c, v)| c.min_textures_for(v));
+        if let Some(args) = mdl_core::texture_downloader::request_for(takes, &textures, version.as_deref(), &newest, pinned.as_deref(), &settings) {
             mdl_core::texture_downloader::start(&ready.installed, &args).map_err(s)?;
             let v = version.as_deref().unwrap_or_default();
             let base = mdl_core::mods::penguinscreen2::pack_base_for(&settings, v);
-            let release = mdl_core::texture_downloader::pack_ref_for(v, &newest).unwrap_or_default();
+            let release = mdl_core::texture_downloader::release_words(
+                &mdl_core::texture_downloader::pack_ref_for(v, &newest, pinned.as_deref()).unwrap_or_default(),
+            );
+            // An installed pack opens on Sync; an older downloader's Sync asks for a GitHub token.
+            let installed = matches!(mdl_core::mods::penguinscreen2::find_pack_folder(&textures.join(PROFILE.game_id).join("replacements"), &base), Ok(Some(_)));
+            let what = if installed { "update" } else { "install" };
             let set = if chosen_elsewhere(&emulator_data) {
                 format!(
-                    " It is set to install the texture pack for Deluxe {v} (the team's {release} textures) as {base} in the textures folder you chose, {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
+                    " It is set to {what} the texture pack for Deluxe {v} (the team's {release}) as {base} in the textures folder you chose, {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
                     textures.display()
                 )
             } else {
                 format!(
-                    " It is set to install the texture pack for Deluxe {v} (the team's {release} textures) as {base} in the launcher's texture folder {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
+                    " It is set to {what} the texture pack for Deluxe {v} (the team's {release}) as {base} in the launcher's texture folder {}. To install somewhere else, use Change folder beside the Texture downloader button and open the downloader again.",
                     textures.display()
                 )
             };
+            let token = if installed && !abilities.syncs_without_token {
+                " This release's Sync asks for a GitHub token; a newer release of the texture downloader will not."
+            } else {
+                ""
+            };
             return Ok(match ready.note {
-                Some(n) => format!("{n} The texture downloader {} is open.{set}", ready.installed.tag),
-                None => format!("The texture downloader {} is open.{set}", ready.installed.tag),
+                Some(n) => format!("{n} The texture downloader {} is open.{set}{token}", ready.installed.tag),
+                None => format!("The texture downloader {} is open.{set}{token}", ready.installed.tag),
             });
         }
         mdl_core::texture_downloader::start(&ready.installed, &[]).map_err(s)?;

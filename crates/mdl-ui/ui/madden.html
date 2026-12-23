@@ -27,6 +27,10 @@
       <button id="play-button" class="primary big" type="button">Play</button>
       <p id="play-result" class="note" role="status"></p>
       <p id="play-textures-note" class="note"></p>
+      <p id="play-textures-update" class="note" role="status"></p>
+      <p id="play-textures-carry" class="note"></p>
+      <div class="row"><button id="texture-update" type="button" hidden>Update textures</button><button id="texture-carry" type="button" hidden>Move textures here</button></div>
+      <p id="texture-action-note" class="note" role="status"></p>
     </section>
     <section id="settings" class="panel" hidden>
       <h2>Your PenguinScreen2 folder</h2>
@@ -43,6 +47,14 @@
       <p id="pack-layout-note" class="note"></p>
       <p id="pack-folder-note" class="note" role="status"></p>
       <div class="row"><button id="downloader" class="primary" type="button">Texture downloader</button><span id="downloader-note" class="note" role="status"></span></div>
+      <p id="texture-status" class="note" role="status"></p>
+      <h2>Graphics</h2>
+      <p class="muted">The launcher sets PenguinScreen2's graphics for the game at every Play. Choose Performance on a strong PC, or Steam Deck on a handheld or a lighter PC. A setting you change in PenguinScreen2 itself stays as you set it.</p>
+      <div class="row"><span>Graphics</span><span id="graphics-now" class="muted"></span></div>
+      <div class="row"><button id="graphics-performance" type="button">Performance</button><button id="graphics-deck" type="button">Steam Deck</button></div>
+      <p id="graphics-about" class="muted"></p>
+      <p id="graphics-kept" class="note"></p>
+      <p id="graphics-note" class="note" role="status"></p>
       <h2>Launcher</h2>
       <p class="muted">The launcher can update itself from its own releases on GitHub: it downloads the new version, checks it against the release's checksums, and puts it in place. Your saves, settings and Deluxe versions are not touched.</p>
       <div class="row"><button id="launcher-check" type="button">Check for a new launcher</button><button id="launcher-update" class="primary" type="button" hidden>Update the launcher</button><span id="launcher-note" class="note" role="status"></span></div>

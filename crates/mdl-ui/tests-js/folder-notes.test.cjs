@@ -21,7 +21,7 @@ function handler(start) {
 
 test("clearFolderNotes clears the downloader's sentence and both folder notes", () => {
   const body = handler("function clearFolderNotes()");
-  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note"]) {
+  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note", "texture-action-note"]) {
     assert.ok(body.includes(`"${id}"`), `${id} is not cleared: ${body}`);
   }
 });

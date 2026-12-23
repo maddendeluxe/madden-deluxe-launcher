@@ -285,12 +285,12 @@ pub fn textures_root_in_use(emulator_data: &Path, serial: &str) -> PathBuf {
 
 /// Whether `base` is a Deluxe texture pack's base name (`madden09deluxe`, or
 /// `madden09deluxe-<version>`).
-fn is_deluxe_base(base: &str) -> bool {
+pub(crate) fn is_deluxe_base(base: &str) -> bool {
     is_pack_base(base) && (base == DELUXE_PACK_NAME || base.strip_prefix(DELUXE_PACK_NAME).is_some_and(|rest| rest.starts_with('-')))
 }
 
 /// Whether the downloader's install record is in `<serial_dir>/<base>/`.
-fn has_install_record(serial_dir: &Path, base: &str) -> bool {
+pub(crate) fn has_install_record(serial_dir: &Path, base: &str) -> bool {
     std::fs::symlink_metadata(serial_dir.join(base).join(crate::kept_versions::PACK_INSTALL_RECORD)).is_ok_and(|m| m.is_file())
 }
 
@@ -928,7 +928,7 @@ fn refuse_while_locked(pack: &Path) -> Result<()> {
     match lock_holder(&lock) {
         Some((_, pid)) if !pid_alive(pid) => Ok(()),
         holder => Err(refused(format!(
-            "{} holds the texture pack's lock ({}), so the launcher changes no mod file now. Start the game again when              it has finished; nothing was changed.",
+            "{} holds the texture pack's lock ({}), so the launcher changes no mod file now. Start the game again when it has finished; nothing was changed.",
             holder.map(|(h, pid)| format!("{h} (process {pid})")).unwrap_or_else(|| "The texture downloader".into()),
             lock.display()
         ))),

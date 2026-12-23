@@ -793,21 +793,28 @@ fn textures(platform: &Platform, what: TexturesCommand) -> mdl_core::Result<std:
                         eprintln!("{game:?} has no update chain, so the texture release for {v} is not known. Give --ref.");
                         return Ok(PROBLEM);
                     };
-                    let newest = match mdl_core::update_chain::fetch(url) {
-                        Ok(chain) => chain.latest_version,
+                    let (newest, pinned) = match mdl_core::update_chain::fetch(url) {
+                        Ok(chain) => {
+                            let pinned = chain.min_textures_for(v);
+                            (chain.latest_version, pinned)
+                        }
                         Err(e) => {
                             eprintln!("The Deluxe update list could not be read, so the texture release for {v} is not known: {e}");
                             return Ok(PROBLEM);
                         }
                     };
                     let textures = pack::textures_root_in_use(&emulator_data()?, profile.game_id);
-                    let Some(args) = mdl_core::texture_downloader::request_for(true, &textures, Some(v), &newest, &settings) else {
+                    let Some(args) =
+                        mdl_core::texture_downloader::request_for(true, &textures, Some(v), &newest, pinned.as_deref(), &settings)
+                    else {
                         eprintln!("Deluxe {v} has no texture release to name. Give --ref.");
                         return Ok(PROBLEM);
                     };
                     println!(
-                        "Deluxe {v}: the team's {} textures (the newest version is {newest}).",
-                        mdl_core::texture_downloader::pack_ref_for(v, &newest).unwrap_or_default()
+                        "Deluxe {v}: the team's {} (the newest version is {newest}).",
+                        mdl_core::texture_downloader::release_words(
+                            &mdl_core::texture_downloader::pack_ref_for(v, &newest, pinned.as_deref()).unwrap_or_default()
+                        )
                     );
                     args
                 }

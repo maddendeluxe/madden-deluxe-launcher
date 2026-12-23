@@ -197,9 +197,17 @@ function draw() {
   $("own-ps2-usual").hidden = !s.own_ps2_chosen;
   $("own-ps2-move").textContent = s.pack_waiting_note || "";
   $("play-textures-note").textContent = s.pack_waiting_note || "";
+  // Texture-release design D1/D5: another version's textures, offered here.
+  $("play-textures-carry").textContent = s.texture_carry_note || "";
+  $("texture-carry").hidden = !s.texture_carry_from;
   // The pack's folder beside the downloader: where it comes from, and a
   // sentence when PenguinScreen2 opened on its own does not look there.
   $("pack-folder-path").textContent = (s.pack_folder || "not known") + " (" + s.pack_folder_from + ")";
+  $("graphics-now").textContent = (s.graphics === "performance" ? "Performance" : "Steam Deck") + (s.graphics_chosen ? " (chosen by you)" : " (the launcher's choice until you pick one)");
+  $("graphics-about").textContent = s.graphics_about || "";
+  $("graphics-kept").textContent = s.graphics_kept || "";
+  $("graphics-performance").classList.toggle("primary", s.graphics === "performance");
+  $("graphics-deck").classList.toggle("primary", s.graphics !== "performance");
   $("pack-folder-theirs").hidden = !s.pack_folder_chosen;
   $("pack-folder-warn").textContent = s.pack_folder_note || "";
   $("pack-layout-note").textContent = s.pack_layout_note || "";
@@ -263,7 +271,7 @@ $("play-button").addEventListener("click", async () => {
 // The texture downloader's sentence names the folder it was opened on: a
 // folder change makes it untrue, so it goes with the folder notes.
 function clearFolderNotes() {
-  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note"]) $(id).textContent = "";
+  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note", "graphics-note", "texture-action-note"]) $(id).textContent = "";
 }
 
 $("own-ps2-folder").addEventListener("click", async () => {
@@ -281,6 +289,19 @@ $("pack-folder").addEventListener("click", async () => {
 });
 $("pack-folder-theirs").addEventListener("click", async () => {
   const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); clearFolderNotes(); $("pack-folder-note").textContent = r || ""; refresh();
+});
+for (const [id, preset] of [["graphics-performance", "performance"], ["graphics-deck", "steam-deck"]]) {
+  $(id).addEventListener("click", async () => {
+    const r = await run("m09_graphics", { preset: preset }, $(id)); $("graphics-note").textContent = r || ""; refresh();
+  });
+}
+$("texture-update").addEventListener("click", async () => {
+  const b = $("texture-update"); $("texture-action-note").textContent = "Checking the newest release of the texture downloader…";
+  const r = await run("m09_texture_downloader", {}, b); $("texture-action-note").textContent = r || ""; refresh();
+});
+$("texture-carry").addEventListener("click", async () => {
+  const b = $("texture-carry"); $("texture-action-note").textContent = "Moving the textures and opening the texture downloader…";
+  const r = await run("m09_texture_carry", {}, b); $("texture-action-note").textContent = r || ""; refresh();
 });
 $("downloader").addEventListener("click", async () => {
   const b = $("downloader"); $("downloader-note").textContent = "Checking the newest release…";
@@ -350,5 +371,17 @@ $("roster-card").addEventListener("click", async () => {
   const b = $("roster-card"); $("roster-note").textContent = "Installing the release's roster card…";
   const r = await run("m09_roster_card", {}, b); $("roster-note").textContent = typeof r === "string" ? r : "Not installed. The reason is shown below.";
 });
-async function refresh() { await run("m09_state", {}, null, true); }
+async function refresh() { await run("m09_state", {}, null, true); textureCheck(); }
+
+// Texture-release design D2-D4: whether the textures need or have an update. The
+// launcher asks GitHub at most every 30 minutes; a failed check is said quietly
+// in Settings and never shown as an error.
+async function textureCheck() {
+  let v;
+  try { v = await invoke("m09_texture_check", {}); } catch (_) { return; }
+  const say = v.below_minimum || v.update || "";
+  $("play-textures-update").textContent = say;
+  $("texture-status").textContent = say || v.note || "";
+  $("texture-update").hidden = !say;
+}
 refresh();
