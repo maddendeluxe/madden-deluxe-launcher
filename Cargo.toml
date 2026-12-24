@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/mdl-core", "crates/mdl-cli", "crates/mdl-ui"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 rust-version = "1.88"
 license = "GPL-2.0-or-later"

@@ -106,6 +106,21 @@ struct ModsManifest {
 struct InstallRecord {
     commit: String,
     version: String,
+    /// The release the pack was installed or last synced from (`main`, `v0.6.1-beta`).
+    #[serde(default, rename = "gitRef")]
+    git_ref: String,
+}
+
+/// What the downloader's install record in a side folder says: the commit the
+/// pack's files were installed or last synced from, and the release (`gitRef`).
+/// `None` when there is no record, or one that cannot be read.
+pub fn installed_release(side: &Path) -> Option<(String, String)> {
+    let path = side.join(PACK_INSTALL_RECORD);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let record: InstallRecord = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    Some((record.commit, record.git_ref))
 }
 
 /// The downloader's record of the files its install put in the pack folder

@@ -365,6 +365,7 @@ pub fn chain_crc_for(data_root: &Path, profile: &GameProfile, sha256: &str) -> O
         file_size: 0,
         sha256: c.sha256,
         crc: Some(c.crc),
+        min_textures: None,
     })
 }
 
@@ -510,6 +511,7 @@ mod tests {
             file_size: 1,
             sha256: "aa".into(),
             crc: crc.map(str::to_string),
+            min_textures: None,
         }
     }
 

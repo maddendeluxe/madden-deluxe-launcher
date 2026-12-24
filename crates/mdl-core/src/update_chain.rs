@@ -44,6 +44,13 @@ pub struct ChainVersion {
     /// vr-mods conversion is chosen by it.
     #[serde(default)]
     pub crc: Option<String>,
+    /// The oldest texture release this version works with, as a commit on the
+    /// texture repository's `main` (`"d30a1d5"`), when the team sets one. Any
+    /// newer commit counts as compatible. Once the
+    /// version is not the newest, it is also the release its textures are
+    /// synced to ([`UpdateChain::min_textures_for`]).
+    #[serde(default)]
+    pub min_textures: Option<String>,
 }
 
 impl ChainVersion {
@@ -62,8 +69,33 @@ impl ChainVersion {
         }
         u32::from_str_radix(hex, 16).map(Some).map_err(|_| text.clone())
     }
+
+    /// [`ChainVersion::min_textures`], checked: 7 to 40 hex digits, lowercased.
+    /// `Err` holds the text when the chain lists something else, which is never
+    /// taken as "no minimum".
+    pub fn min_textures_commit(&self) -> Result<Option<String>, String> {
+        let Some(text) = &self.min_textures else { return Ok(None) };
+        let t = text.trim();
+        if (7..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(Some(t.to_ascii_lowercase()))
+        } else {
+            Err(text.clone())
+        }
+    }
 }
 
+
+
+impl UpdateChain {
+    /// The `minTextures` commit the chain gives `version`, when it gives one the
+    /// launcher can read. For a version that is not the newest it is also that
+    /// version's texture release: the commit its textures went in at, which a
+    /// tag cannot be trusted to mark (the team cut v0.1, v0.5 and v0.7 before
+    /// their textures were pushed).
+    pub fn min_textures_for(&self, version: &str) -> Option<String> {
+        self.versions.iter().find(|c| c.version.trim() == version.trim())?.min_textures_commit().ok().flatten()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

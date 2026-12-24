@@ -50,19 +50,23 @@ The launcher walks you through nine steps and saves your progress after each one
    Then, whether you copied cards or started with new ones, the release's roster memory card is put in the first
    free memory card slot (the launcher asks before using a slot you emptied).
 6. **Controller.**
-7. **Updates.** Whether the launcher installs its own updates by itself or asks first.
+7. **Updates.** Whether the launcher installs its own updates by itself or asks first, and the same for texture
+   updates. A first texture install (about 3 GB) is always asked.
 8. **Preparing.** The launcher writes its own PenguinScreen2 settings, in its own folder. Your own PenguinScreen2
    profile is never touched.
 9. **Ready.** Press Play.
 
 ## After setup
 
-- **Play** starts the game in PenguinScreen2 with the launcher's settings, memory cards and texture pack.
+- **Play** starts the game in PenguinScreen2 with the launcher's settings, memory cards and texture pack. With a
+  texture downloader that can run without its window, the Play page also installs and updates the textures in the
+  background, with their progress and a Stop button; Play waits while that runs.
 - **Settings**:
   - **Texture downloader** fetches the Madden Deluxe team's texture downloader from its releases and opens it pointed
     at the right folder and the texture release that matches your Deluxe version. It needs a team release that carries
-    `linux-madden09.texturedownloader.zip` (Linux) or `windows-madden09.texturedownloader.zip` (Windows). No release
-    carries the Windows file yet, so on Windows the button opens the team's downloads page until one does.
+    `linux-madden09.texturedownloader.zip` (Linux) or `windows-madden09.texturedownloader.zip` (Windows); without one,
+    the button opens the team's downloads page.
+  - **Texture updates**: by themselves, or Ask me first, when the Play page offers each update with a button.
   - **Launcher** checks for a new launcher. A new version is downloaded, checked against the release's checksums and
     put in place. On Linux the previous AppImage is kept beside the new one as `<name>.previous`.
   - **PenguinScreen2** downloads a newer PenguinScreen2 beside the one you have. Nothing is replaced: you choose

@@ -48,8 +48,11 @@ async function rosterCard() {
   $("note").textContent = typeof r === "string" ? r : "";
 }
 
-async function run(cmd, args, button) {
-  showError(null);
+// Run one command. An action clears the error line when it starts; a refresh
+// after it (`keepError`) leaves the error the action just showed, which is
+// often the only word of why it did nothing (a refused Play).
+async function run(cmd, args, button, keepError) {
+  if (!keepError) showError(null);
   if (button) { button.disabled = true; button.dataset.label = button.textContent; button.textContent = "Working…"; }
   try {
     // A command that installs the roster card may answer with the ejected
@@ -128,6 +131,15 @@ function setupScreen(s) {
       const auto = el("button", { type: "button" }, "Install them by themselves");
       auto.addEventListener("click", () => run("m09_updates", { automatic: true }, auto));
       box.append(el("div", { class: "row" }, ask, auto));
+      // The Deluxe textures' updates: saved at once; the launcher question above moves setup on.
+      const texNow = el("span", { class: "muted" }, s.texture_updates_automatic === false ? "Ask me first" : "Update them by themselves");
+      const texChoose = (automatic, b) => run("m09_texture_updates", { automatic }, b).then((r) => { if (r !== null) texNow.textContent = r ? "Update them by themselves" : "Ask me first"; });
+      const texAuto = el("button", { type: "button" }, "Update them by themselves");
+      texAuto.addEventListener("click", () => texChoose(true, texAuto));
+      const texAsk = el("button", { type: "button" }, "Ask me first");
+      texAsk.addEventListener("click", () => texChoose(false, texAsk));
+      box.append(p("And the Deluxe textures: should their updates install by themselves, or ask first? A first install (about 3 GB) is always asked."),
+        el("div", { class: "row" }, el("span", {}, "Texture updates: "), texNow), el("div", { class: "row" }, texAuto, texAsk));
       break;
     }
     case "preparation": {
@@ -194,9 +206,20 @@ function draw() {
   $("own-ps2-usual").hidden = !s.own_ps2_chosen;
   $("own-ps2-move").textContent = s.pack_waiting_note || "";
   $("play-textures-note").textContent = s.pack_waiting_note || "";
+  // Another version's textures, offered here.
+  // With a downloader that runs in the background the launcher moves the
+  // textures by itself (textureAuto), so the offer and its button are not shown.
+  $("play-textures-carry").textContent = textureJob.background ? "" : (s.texture_carry_note || "");
+  $("texture-carry").hidden = !s.texture_carry_from || textureJob.background;
   // The pack's folder beside the downloader: where it comes from, and a
   // sentence when PenguinScreen2 opened on its own does not look there.
   $("pack-folder-path").textContent = (s.pack_folder || "not known") + " (" + s.pack_folder_from + ")";
+  $("texture-updates-now").textContent = s.texture_updates_automatic === false ? "Ask me first" : "Update them by themselves";
+  $("graphics-now").textContent = (s.graphics === "performance" ? "Performance" : "Steam Deck") + (s.graphics_chosen ? " (chosen by you)" : " (the launcher's choice until you pick one)");
+  $("graphics-about").textContent = s.graphics_about || "";
+  $("graphics-kept").textContent = s.graphics_kept || "";
+  $("graphics-performance").classList.toggle("primary", s.graphics === "performance");
+  $("graphics-deck").classList.toggle("primary", s.graphics !== "performance");
   $("pack-folder-theirs").hidden = !s.pack_folder_chosen;
   $("pack-folder-warn").textContent = s.pack_folder_note || "";
   $("pack-layout-note").textContent = s.pack_layout_note || "";
@@ -217,7 +240,7 @@ function draw() {
 // What a folder button answered belongs to that press: it is taken away on
 // leaving the page, before a later change can make it untrue.
 document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => {
-  page = b.dataset.page; $("pack-folder-note").textContent = ""; $("own-ps2-note").textContent = ""; draw(); refresh();
+  page = b.dataset.page; clearFolderNotes(); draw(); refresh();
 }));
 
 // Cheats: the release's cheat files for this version, each with a switch.
@@ -257,21 +280,40 @@ $("play-button").addEventListener("click", async () => {
   const r = await run("m09_play", {}, b); $("play-result").textContent = r || "";
   refresh();
 });
+// The texture downloader's sentence names the folder it was opened on: a
+// folder change makes it untrue, so it goes with the folder notes.
+function clearFolderNotes() {
+  for (const id of ["pack-folder-note", "own-ps2-note", "downloader-note", "graphics-note", "texture-action-note"]) $(id).textContent = "";
+}
+
 $("own-ps2-folder").addEventListener("click", async () => {
   const p = await invoke("m09_pick", { kind: "ps2folder" });
   if (!p) return;
-  const r = await run("m09_own_ps2_folder", { path: p }, $("own-ps2-folder")); $("own-ps2-note").textContent = r || ""; refresh();
+  const r = await run("m09_own_ps2_folder", { path: p }, $("own-ps2-folder")); clearFolderNotes(); $("own-ps2-note").textContent = r || ""; refresh();
 });
 $("own-ps2-usual").addEventListener("click", async () => {
-  const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); $("own-ps2-note").textContent = r || ""; refresh();
+  const r = await run("m09_own_ps2_folder", { path: null }, $("own-ps2-usual")); clearFolderNotes(); $("own-ps2-note").textContent = r || ""; refresh();
 });
 $("pack-folder").addEventListener("click", async () => {
   const p = await invoke("m09_pick", { kind: "packfolder" });
   if (!p) return;
-  const r = await run("m09_pack_folder", { path: p }, $("pack-folder")); $("pack-folder-note").textContent = r || ""; refresh();
+  const r = await run("m09_pack_folder", { path: p }, $("pack-folder")); clearFolderNotes(); $("pack-folder-note").textContent = r || ""; refresh();
 });
 $("pack-folder-theirs").addEventListener("click", async () => {
-  const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); $("pack-folder-note").textContent = r || ""; refresh();
+  const r = await run("m09_pack_folder", { path: null }, $("pack-folder-theirs")); clearFolderNotes(); $("pack-folder-note").textContent = r || ""; refresh();
+});
+for (const [id, preset] of [["graphics-performance", "performance"], ["graphics-deck", "steam-deck"]]) {
+  $(id).addEventListener("click", async () => {
+    const r = await run("m09_graphics", { preset: preset }, $(id)); $("graphics-note").textContent = r || ""; refresh();
+  });
+}
+$("texture-update").addEventListener("click", async () => {
+  const b = $("texture-update"); $("texture-action-note").textContent = "Checking the newest release of the texture downloader…";
+  const r = await run("m09_texture_downloader", {}, b); $("texture-action-note").textContent = r || ""; refresh();
+});
+$("texture-carry").addEventListener("click", async () => {
+  const b = $("texture-carry"); $("texture-action-note").textContent = "Moving the textures and opening the texture downloader…";
+  const r = await run("m09_texture_carry", {}, b); $("texture-action-note").textContent = r || ""; refresh();
 });
 $("downloader").addEventListener("click", async () => {
   const b = $("downloader"); $("downloader-note").textContent = "Checking the newest release…";
@@ -341,5 +383,74 @@ $("roster-card").addEventListener("click", async () => {
   const b = $("roster-card"); $("roster-note").textContent = "Installing the release's roster card…";
   const r = await run("m09_roster_card", {}, b); $("roster-note").textContent = typeof r === "string" ? r : "Not installed. The reason is shown below.";
 });
-async function refresh() { await run("m09_state"); }
+async function refresh() { await run("m09_state", {}, null, true); textureCheck(); }
+
+// Whether the textures need or have an update. The
+// launcher asks GitHub at most every 30 minutes; a failed check is said quietly
+// in Settings and never shown as an error.
+async function textureCheck() {
+  let v;
+  try { v = await invoke("m09_texture_check", {}); } catch (_) { return; }
+  const say = v.below_minimum || v.update || "";
+  $("play-textures-update").textContent = textureJob.background ? "" : say;
+  $("texture-status").textContent = say || v.note || "";
+  $("texture-update").hidden = !say || textureJob.background;
+  textureAuto(false);
+}
+
+// Texture jobs in the background (m09_texture_auto): when the installed
+// texture downloader runs with no window, the launcher installs, moves and
+// updates the playing version's textures by itself while nothing plays, and
+// shows how far it is here, with Stop; Update textures and Move textures here
+// are then not shown. A failed job is said here, with Try again.
+let textureJob = { background: false };
+let jobRound = 0;
+// "Not now" on the first-install offer: not asked again until the launcher opens again.
+let textureLater = false;
+const OFFER_BUTTON = { install: "Install textures", update: "Update textures", move: "Move textures here" };
+function drawJob(j) {
+  textureJob = j || { background: false };
+  const offered = Boolean(textureJob.offer) && !textureJob.running && !(textureJob.offer_kind === "install" && textureLater);
+  $("texture-job").textContent = offered ? textureJob.offer : (textureJob.sentence || "");
+  $("texture-job-go").hidden = !offered;
+  if (offered) $("texture-job-go").textContent = OFFER_BUTTON[textureJob.offer_kind] || "Start";
+  $("texture-job-later").hidden = !(offered && textureJob.offer_kind === "install");
+  $("texture-job-stop").hidden = !textureJob.running;
+  $("texture-job-retry").hidden = !textureJob.retry || offered;
+  if (textureJob.background) {
+    $("texture-update").hidden = true; $("texture-carry").hidden = true;
+    $("play-textures-update").textContent = ""; $("play-textures-carry").textContent = "";
+  }
+  const round = ++jobRound;
+  if (textureJob.running) setTimeout(() => { if (round === jobRound) pollJob(); }, 1500);
+}
+async function pollJob() {
+  let j;
+  try { j = await invoke("m09_texture_job", {}); } catch (_) { return; }
+  const was = textureJob.running; drawJob(j);
+  // A job that just ended changed the pack: draw the page and check again.
+  if (was && !j.running) refresh();
+}
+async function textureAuto(force) {
+  let j;
+  try { j = await invoke("m09_texture_auto", { force: !!force }); } catch (e) { if (force) showError(e); return; }
+  drawJob(j);
+}
+$("texture-job-stop").addEventListener("click", async () => {
+  const b = $("texture-job-stop");
+  const j = await run("m09_texture_job_stop", {}, b); if (j) drawJob(j);
+});
+$("texture-job-retry").addEventListener("click", () => textureAuto(true));
+$("texture-job-go").addEventListener("click", () => textureAuto(true));
+$("texture-job-later").addEventListener("click", () => {
+  textureLater = true;
+  drawJob(textureJob);
+  $("texture-job").textContent = "You can play without textures. The launcher asks again the next time it opens.";
+});
+async function textureUpdatesChoose(automatic, b) {
+  const r = await run("m09_texture_updates", { automatic }, b);
+  if (r !== null) $("texture-updates-now").textContent = r ? "Update them by themselves" : "Ask me first";
+}
+$("texture-updates-auto").addEventListener("click", () => textureUpdatesChoose(true, $("texture-updates-auto")));
+$("texture-updates-ask").addEventListener("click", () => textureUpdatesChoose(false, $("texture-updates-ask")));
 refresh();

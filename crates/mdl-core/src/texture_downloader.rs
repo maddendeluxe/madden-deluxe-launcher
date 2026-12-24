@@ -706,17 +706,23 @@ pub const PACK_REF: &str = "main";
 
 /// The texture release for a built Deluxe version: [`PACK_REF`] (`main`)
 /// when it is the newest version the team's update chain names (`newest`),
-/// else the team's tag for that version, `v<number>-beta` (`v0.6.1-beta`).
-/// `None` when the version has no number to name a tag by.
+/// else the commit the chain gives it as `minTextures` (`pinned`, see
+/// [`crate::update_chain::UpdateChain::min_textures_for`]), else the team's tag
+/// for that version, `v<number>-beta` (`v0.6.1-beta`). `None` when the version
+/// has neither a commit nor a number to name a tag by.
 ///
 /// Why not always `main`: since the team's 0.7 update (texture repo
 /// d30a1d5, 2026-12-14) `main` holds the 0.7 textures, so a 0.6.1 player got
 /// 0.7 textures in the 0.6.1 folder. Why not always the tag: the team cut
-/// `v0.7-beta` (89e741f) before those textures went in, so the newest
-/// version's tag can lag `main`.
-pub fn pack_ref_for(version: &str, newest: &str) -> Option<String> {
+/// `v0.7-beta` (89e741f) before those textures went in, so a version's tag can
+/// lag its textures; once 0.8 is out, `v0.7-beta` would give a 0.7 player
+/// textures without 0.7's files. Hence the commit first.
+pub fn pack_ref_for(version: &str, newest: &str, pinned: Option<&str>) -> Option<String> {
     if version.trim() == newest.trim() {
         return Some(PACK_REF.to_string());
+    }
+    if let Some(commit) = pinned.map(str::trim).filter(|c| !c.is_empty()) {
+        return Some(commit.to_string());
     }
     let number = version.split_whitespace().next().unwrap_or("");
     let ok = !number.is_empty()
@@ -744,6 +750,54 @@ pub fn takes_request(installed: &Installed) -> Result<bool> {
 /// exit 0 with the mark on standard output within `wait` is a no; a program
 /// still running at `wait` is killed.
 pub(crate) fn takes_request_at(program: &Path, wait: std::time::Duration, env: &[(&str, &str)]) -> bool {
+    abilities_at(program, wait, env).takes_request
+}
+
+/// What the downloader's `--help` prints when its Sync runs without a GitHub
+/// token (the texture downloader's `SYNC_NEEDS_NO_TOKEN`). Only such a
+/// downloader is sent to Sync for a player who may have no token: an older one's
+/// window refuses Sync without one.
+pub const SYNC_TOKENLESS_MARK: &str = "Sync needs no GitHub token";
+
+/// What the downloader's `--help` prints when it runs with no window for a
+/// launcher (`--headless install|sync`, progress as JSON lines) and updates
+/// itself as a step of that run. Only such a downloader is run in the
+/// background (texture_jobs.rs); the launcher then never fetches or replaces it.
+pub const HEADLESS_MARK: &str = "--headless install|sync";
+
+/// What the installed downloader can do, from one `--help`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Abilities {
+    /// It reads the launcher's request ([`TAKES_REQUEST_MARK`]).
+    pub takes_request: bool,
+    /// It reads the request and its Sync needs no GitHub token ([`SYNC_TOKENLESS_MARK`]).
+    pub syncs_without_token: bool,
+    /// It reads the request, runs with no window and updates itself ([`HEADLESS_MARK`]).
+    pub headless: bool,
+}
+
+/// [`Abilities`] of the installed downloader, asked like [`takes_request`].
+pub fn abilities(installed: &Installed) -> Result<Abilities> {
+    verify(installed)?;
+    Ok(abilities_at(&installed.program, ASK_WAIT, &[]))
+}
+
+/// [`Abilities`] of a program: anything but exit 0 within `wait` is neither.
+pub(crate) fn abilities_at(program: &Path, wait: std::time::Duration, env: &[(&str, &str)]) -> Abilities {
+    match help_answer_at(program, wait, env) {
+        Some(text) => {
+            let takes_request = text.contains(TAKES_REQUEST_MARK);
+            let tokenless = text.contains(SYNC_TOKENLESS_MARK) || crate::mods::penguinscreen2::seeded("dl-tokenless-any");
+            let headless = text.contains(HEADLESS_MARK) || crate::mods::penguinscreen2::seeded("dl-headless-any");
+            Abilities { takes_request, syncs_without_token: takes_request && tokenless, headless: takes_request && headless }
+        }
+        None => Abilities::default(),
+    }
+}
+
+/// `--help`'s standard output when the program exits 0 within `wait`; a program still
+/// running then is killed. `env` is set before the display is removed.
+fn help_answer_at(program: &Path, wait: std::time::Duration, env: &[(&str, &str)]) -> Option<String> {
     let mut cmd = std::process::Command::new(program);
     crate::child_env::apply(&mut cmd);
     cmd.arg("--help").envs(env.iter().copied());
@@ -757,14 +811,22 @@ pub(crate) fn takes_request_at(program: &Path, wait: std::time::Duration, env: &
     if !crate::mods::penguinscreen2::seeded("dl-ask-with-display") {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     }
-    let Ok(mut child) = cmd
-        .current_dir(program.parent().unwrap_or(Path::new(".")))
+    cmd.current_dir(program.parent().unwrap_or(Path::new(".")))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return false;
+        .stderr(std::process::Stdio::null());
+    // A program written a moment ago can still be held open for writing by a process another
+    // thread is starting ("text file busy", ETXTBSY on Linux): asked again a few times.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
     };
     // Read on a thread that hands the text over a channel: a helper the
     // program left behind (an AppImage's mount) can hold the pipe open after
@@ -803,8 +865,7 @@ pub(crate) fn takes_request_at(program: &Path, wait: std::time::Duration, env: &
             break;
         }
     }
-    let text = String::from_utf8_lossy(&bytes);
-    status.is_some_and(|s| s.success()) && text.contains(TAKES_REQUEST_MARK)
+    status.is_some_and(|s| s.success()).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The launcher's request for the button, or None to start the downloader
@@ -822,12 +883,24 @@ pub fn request_for(
     textures_dir: &Path,
     version: Option<&str>,
     newest: &str,
+    pinned: Option<&str>,
     settings: &crate::settings::Settings,
 ) -> Option<Vec<OsString>> {
     use crate::mods::penguinscreen2 as pack;
     let version = version.filter(|_| takes)?;
-    let git_ref = pack_ref_for(version, newest)?;
+    let git_ref = pack_ref_for(version, newest, pinned)?;
     Some(pack::downloader_args(textures_dir, &git_ref, Some(&pack::pack_base_for(settings, version))))
+}
+
+/// How a texture release reads in a sentence after "the team's": `v0.6.1-beta
+/// textures`, `main textures`, or for a commit `textures at commit d30a1d5`.
+pub fn release_words(release: &str) -> String {
+    let r = release.trim();
+    if (7..=40).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("textures at commit {}", &r[..7].to_ascii_lowercase())
+    } else {
+        format!("{r} textures")
+    }
 }
 
 /// The downloader's folder under the launcher's data root.
@@ -1060,6 +1133,91 @@ mod tests {
         assert!(!takes_request_at(&dir.path().join("missing"), wait, &[]));
     }
 
+    /// Sync is offered only through a downloader whose
+    /// `--help` says its Sync needs no GitHub token (the texture downloader's
+    /// text), and only when it also reads the request. Seed `dl-tokenless-any`
+    /// (the mark not required) must turn this RED.
+    #[cfg(unix)]
+    #[test]
+    fn sync_is_offered_only_through_a_downloader_that_needs_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let new = script(
+            dir.path(),
+            "new",
+            "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
+        );
+        assert_eq!(abilities_at(&new, wait, &[]), Abilities { takes_request: true, syncs_without_token: true, headless: false });
+        let fork = script(dir.path(), "fork", "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; exit 0");
+        assert_eq!(abilities_at(&fork, wait, &[]), Abilities { takes_request: true, syncs_without_token: false, headless: false });
+        let odd = script(dir.path(), "odd", "echo 'Sync needs no GitHub token'; exit 0");
+        assert_eq!(abilities_at(&odd, wait, &[]), Abilities::default(), "the mark alone, without the request, is not enough");
+        let failing = script(dir.path(), "failing", "echo '--target penguinscreen2 Sync needs no GitHub token'; exit 1");
+        assert_eq!(abilities_at(&failing, wait, &[]), Abilities::default());
+    }
+
+    /// Background texture jobs: only a downloader whose `--help` says it runs
+    /// headless (and reads the request) is run in the background; it updates
+    /// itself, so the launcher stops fetching it. Seed `dl-headless-any` (the
+    /// mark not required) must turn this RED.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_downloader_that_says_so_runs_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let headless = script(
+            dir.path(),
+            "headless",
+            "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]] [--headless install|sync]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
+        );
+        assert_eq!(abilities_at(&headless, wait, &[]), Abilities { takes_request: true, syncs_without_token: true, headless: true });
+        let windowed = script(dir.path(), "windowed", "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; echo 'Sync needs no GitHub token'; exit 0");
+        assert!(!abilities_at(&windowed, wait, &[]).headless);
+        let alone = script(dir.path(), "alone", "echo '--headless install|sync'; exit 0");
+        assert!(!abilities_at(&alone, wait, &[]).headless, "the mark alone, without the request, is not enough");
+    }
+
+    /// The installed downloader is asked only while its program is the one its record names.
+    #[cfg(unix)]
+    #[test]
+    fn abilities_asks_only_a_program_whose_sha256_matches_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = script(
+            dir.path(),
+            "dl",
+            "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]] [--headless install|sync]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
+        );
+        let mut installed = Installed {
+            tag: "v2.0.8-test".into(),
+            program: p.clone(),
+            archive_sha256: "0".repeat(64),
+            program_sha256: sha256_file(&p).unwrap(),
+            tree_sha256: None,
+        };
+        assert_eq!(abilities(&installed).unwrap(), Abilities { takes_request: true, syncs_without_token: true, headless: true });
+        installed.program_sha256 = "0".repeat(64);
+        assert!(abilities(&installed).is_err(), "a program that is not the recorded one is not asked");
+    }
+
+    /// `--help` is read to its end when short, and no further than 64 KiB (plus one read) when a
+    /// program prints without end.
+    #[cfg(unix)]
+    #[test]
+    fn help_is_read_whole_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(10);
+        let padded = script(
+            dir.path(),
+            "padded",
+            "head -c 2048 /dev/zero | tr '\\0' x; echo; echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; exit 0",
+        );
+        assert!(abilities_at(&padded, wait, &[]).takes_request, "the usage after 2 KiB of other text is read");
+        let flood = script(dir.path(), "flood", "head -c 1000000 /dev/zero | tr '\\0' x; exit 0");
+        let text = help_answer_at(&flood, wait, &[]).expect("it exited 0");
+        assert!(text.len() > 64 * 1024, "read up to the cap: {}", text.len());
+        assert!(text.len() <= 64 * 1024 + 4096, "and no further: {}", text.len());
+    }
+
     /// The request names the launcher's folder, the newest textures and the
     /// pack name for the built version (the settings' choice first); none
     /// when the downloader does not read it or no version is built.
@@ -1069,22 +1227,22 @@ mod tests {
         let mut settings = crate::settings::Settings::default();
         let text = |a: Vec<OsString>| a.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<String>>();
         // The newest version in the update chain: the newest textures.
-        let args = request_for(true, tex, Some("0.7"), "0.7", &settings).unwrap();
+        let args = request_for(true, tex, Some("0.7"), "0.7", None, &settings).unwrap();
         assert_eq!(
             text(args),
             ["--target", "penguinscreen2", "--textures-dir", "/d/PenguinScreen2/textures", "--ref", "main", "--pack-base", "madden09deluxe-0-7"]
         );
         // An older version: its own release, never main (2026-12-15: main holds 0.7's textures).
-        let args = request_for(true, tex, Some("0.6.1"), "0.7", &settings).unwrap();
+        let args = request_for(true, tex, Some("0.6.1"), "0.7", None, &settings).unwrap();
         assert_eq!(
             text(args),
             ["--target", "penguinscreen2", "--textures-dir", "/d/PenguinScreen2/textures", "--ref", "v0.6.1-beta", "--pack-base", "madden09deluxe-0-6-1"]
         );
-        assert_eq!(request_for(false, tex, Some("0.6.1"), "0.7", &settings), None);
-        assert_eq!(request_for(true, tex, None, "0.7", &settings), None);
-        assert_eq!(request_for(true, tex, Some("original"), "0.7", &settings), None, "no release to name");
+        assert_eq!(request_for(false, tex, Some("0.6.1"), "0.7", None, &settings), None);
+        assert_eq!(request_for(true, tex, None, "0.7", None, &settings), None);
+        assert_eq!(request_for(true, tex, Some("original"), "0.7", None, &settings), None, "no release to name");
         settings.texture_packs.insert("0.6".into(), "madden09deluxe-0-6-1".into());
-        let older = request_for(true, tex, Some("0.6"), "0.7", &settings).unwrap();
+        let older = request_for(true, tex, Some("0.6"), "0.7", None, &settings).unwrap();
         assert_eq!(older[older.len() - 3], "v0.6-beta");
         assert_eq!(older.last().unwrap(), "madden09deluxe-0-6-1");
     }
@@ -1107,10 +1265,38 @@ mod tests {
             ("0..6", None),
             ("v0.6", None),
         ] {
-            assert_eq!(pack_ref_for(version, "0.7").as_deref(), want, "{version}");
+            assert_eq!(pack_ref_for(version, "0.7", None).as_deref(), want, "{version}");
         }
-        assert_eq!(pack_ref_for(" 0.7 ", "0.7").as_deref(), Some("main"));
-        assert_eq!(pack_ref_for("0.7", "0.8").as_deref(), Some("v0.7-beta"), "once 0.8 is out, 0.7 takes its tag");
+        assert_eq!(pack_ref_for(" 0.7 ", "0.7", None).as_deref(), Some("main"));
+        assert_eq!(pack_ref_for("0.7", "0.8", None).as_deref(), Some("v0.7-beta"), "with no minTextures, 0.7 takes its tag once 0.8 is out");
+    }
+
+    /// A version's minTextures commit is also
+    /// its texture release once it is not the newest, because the team's tag can
+    /// sit before its textures (v0.7-beta is 89e741f, the 0.7 textures d30a1d5).
+    /// The newest version stays on main whatever its minTextures says.
+    #[test]
+    fn an_older_version_takes_its_min_textures_commit_before_its_tag() {
+        assert_eq!(pack_ref_for("0.7", "0.8", Some("d30a1d5")).as_deref(), Some("d30a1d5"));
+        assert_eq!(pack_ref_for("0.7", "0.7", Some("d30a1d5")).as_deref(), Some("main"), "the newest stays on main");
+        assert_eq!(pack_ref_for("0.7", "0.8", Some("  ")).as_deref(), Some("v0.7-beta"));
+        let chain: crate::update_chain::UpdateChain = serde_json::from_str(
+            r#"{"schemaVersion":1,"latestVersion":"0.8","versions":[{"version":"0.7","fileSize":1,"sha256":"aa","minTextures":"D30A1D5"},{"version":"0.6.1","fileSize":1,"sha256":"aa","minTextures":"v0.6.1-beta"},{"version":"0.6","fileSize":1,"sha256":"aa"}],"updates":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(chain.min_textures_for(" 0.7 ").as_deref(), Some("d30a1d5"));
+        assert_eq!(chain.min_textures_for("0.6.1"), None, "a tag is not read as a commit");
+        assert_eq!(chain.min_textures_for("0.6"), None);
+        assert_eq!(chain.min_textures_for("0.5"), None);
+        let tex = std::path::Path::new("/t");
+        let settings = crate::settings::Settings::default();
+        let args = request_for(true, tex, Some("0.7"), "0.8", chain.min_textures_for("0.7").as_deref(), &settings).unwrap();
+        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|a| a == "--ref").unwrap();
+        assert_eq!(args[at + 1], "d30a1d5");
+        assert_eq!(release_words("d30a1d5d7f8e80aebb531234cce516bfcbf58c2b"), "textures at commit d30a1d5");
+        assert_eq!(release_words("v0.6.1-beta"), "v0.6.1-beta textures");
+        assert_eq!(release_words("main"), "main textures");
     }
 }
 

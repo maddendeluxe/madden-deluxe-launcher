@@ -497,6 +497,22 @@ fn prepare_penguinscreen2(platform: &Platform, req: &LaunchRequest) -> Result<Wr
     if texture_mods_request(platform, &dir, req.profile, &req.game_path)?.is_some() {
         overlay.extend(crate::user_template::penguinscreen2_texture_settings());
     }
+    // The graphics set chosen in Settings (Steam Deck when none was), key by
+    // key after the texture keys, which replace their whole section: a key
+    // the player set in PenguinScreen2 stays theirs, by the record beside the
+    // file of the values the launcher last wrote.
+    let graphics_record_path = inis.join(crate::graphics::RECORD_FILE);
+    let saved_graphics = crate::settings::Settings::load(&crate::settings::settings_path(platform)?)
+        .ok()
+        .and_then(|s| s.graphics);
+    let (preset, _) = crate::graphics::chosen(saved_graphics.as_deref());
+    let graphics = crate::graphics::plan(&doc, &crate::graphics::Record::load(&graphics_record_path), preset);
+    for (section, keys) in &graphics.overlay {
+        overlay.entry(section.clone()).or_default().extend(keys.clone());
+    }
+    if !graphics.players.is_empty() {
+        tracing::info!("graphics: {}; kept as set in PenguinScreen2: {}", preset.label(), graphics.players.join(", "));
+    }
     let report = doc.merge(&overlay);
     let bios_key = doc.get("Folders", "Bios").map(str::trim).unwrap_or("").to_string();
     if bios_key.is_empty() {
@@ -567,6 +583,12 @@ fn prepare_penguinscreen2(platform: &Platform, req: &LaunchRequest) -> Result<Wr
             ));
             written.pad_notes = pad_plan.notes.clone();
         }
+    }
+    // After the settings file too, for the same reason.
+    match graphics.record.save(&graphics_record_path) {
+        Ok(true) => written.files.push(graphics_record_path),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("graphics: could not write {}: {e}", graphics_record_path.display()),
     }
     let log_file = dir.join("launcher-session.log");
     written.args = crate::runtime::penguinscreen2_args(&crate::runtime::PenguinScreen2Launch {

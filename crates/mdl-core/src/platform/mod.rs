@@ -194,9 +194,120 @@ impl Error {
     }
 }
 
+/// Whether the process named in a pack lock still runs and is the one that wrote it:
+/// [`process_alive`], and on Windows, which reuses process numbers quickly, not a process
+/// created more than two seconds after the lock's `started` time (RFC 3339): the holder writes
+/// its lock after it starts, so such a process did not write it. A lock with no readable time,
+/// or a process whose start cannot be asked, is judged by its number alone.
+pub(crate) fn lock_holder_running(pid: u32, started: Option<&str>) -> bool {
+    if !process_alive(pid) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if let (Some(lock_ms), Some(created)) = (started.and_then(rfc3339_unix_ms), runtime_process::process_created_unix_ms(pid)) {
+            return !started_after_lock(created, lock_ms);
+        }
+    }
+    let _ = started;
+    true
+}
+
+/// Whether a process created at `created_ms` started after a lock written at `lock_ms`, with two
+/// seconds of slack for the clocks' coarseness.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn started_after_lock(created_ms: i64, lock_ms: i64) -> bool {
+    created_ms > lock_ms + 2_000
+}
+
+/// A Windows FILETIME (100 ns steps since 1601) in milliseconds since 1970.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn filetime_to_unix_ms(ticks: u64) -> i64 {
+    (ticks / 10_000) as i64 - 11_644_473_600_000
+}
+
+/// An RFC 3339 time (`2026-12-23T16:24:53.5204-06:00`, `2026-12-23T22:24:53Z`) in milliseconds
+/// since 1970; `None` for anything else. No dependency: days from the civil date are Howard
+/// Hinnant's algorithm, the inverse of the one [`crate::utc_now_iso`] uses.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn rfc3339_unix_ms(text: &str) -> Option<i64> {
+    let s = text.trim();
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let part = s.get(from..to)?;
+        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let (y, mo, d, h, mi, sec) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    let mut i = 19;
+    let mut ms = 0;
+    if b.get(i) == Some(&b'.') {
+        let start = i + 1;
+        i = start;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        ms = format!("{:0<3}", &s[start..i.min(start + 3)]).parse().ok()?;
+    }
+    let offset_minutes = match s.get(i..)? {
+        "Z" | "z" => 0,
+        t if t.len() == 6 && (t.starts_with('+') || t.starts_with('-')) && &t[3..4] == ":" => {
+            let v = num(i + 1, i + 3)? * 60 + num(i + 4, i + 6)?;
+            if t.starts_with('-') { -v } else { v }
+        }
+        _ => return None,
+    };
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * ((mo + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset_minutes * 60) * 1000 + ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_s_time_is_read_in_either_program_s_form() {
+        assert_eq!(rfc3339_unix_ms("2026-12-23T16:24:53.520426500-06:00"), Some(1_798_064_693_520), "the downloader's");
+        assert_eq!(rfc3339_unix_ms("2026-12-23T22:24:53Z"), Some(1_798_064_693_000), "the launcher's");
+        assert_eq!(rfc3339_unix_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_unix_ms("2000-03-01T00:00:00+01:00"), Some(951_865_200_000));
+        assert_eq!(rfc3339_unix_ms("2024-02-29T12:00:00-05:30"), Some(1_709_227_800_000));
+        for bad in ["", "not a time", "2026-13-01T00:00:00Z", "2026-12-23T22:24:53", "2026-12-23T22:24:53.Z", "2026-12-23T22:24:53+0600", "2026-12-23T2x:24:53Z"] {
+            assert_eq!(rfc3339_unix_ms(bad), None, "{bad:?}");
+        }
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let stamp = rfc3339_unix_ms(&crate::utc_now_iso()).expect("the launcher reads its own stamp");
+        assert!((stamp - now_ms).abs() < 5_000, "{stamp} vs {now_ms}");
+    }
+
+    #[test]
+    fn a_process_that_started_after_the_lock_did_not_write_it() {
+        let lock = 1_798_064_693_520;
+        assert!(started_after_lock(lock + 60_000, lock));
+        assert!(!started_after_lock(lock - 5_000, lock), "the holder started before its lock");
+        assert!(!started_after_lock(lock + 1_000, lock), "within the slack");
+        assert_eq!(filetime_to_unix_ms(134_425_382_935_200_000), 1_798_064_693_520);
+        assert_eq!(filetime_to_unix_ms(116_444_736_000_000_000), 0);
+    }
+
+    #[test]
+    fn this_process_holds_a_lock_it_wrote() {
+        assert!(lock_holder_running(std::process::id(), Some(&crate::utc_now_iso())));
+        assert!(lock_holder_running(std::process::id(), None));
+    }
 
     /// Every shape [`Error`] can take reads as a plain sentence through
     /// [`Error::player_message`], mechanically rather than as a list of

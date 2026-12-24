@@ -16,7 +16,14 @@ pub enum Owner {
     Player,
     /// The launcher's tuned default, written only where the key is absent.
     Seeded,
+    /// From a choice the player made in the launcher: written where the key is
+    /// absent or still holds the value the launcher last wrote (a record
+    /// beside the file says which); a value the player set in PenguinScreen2
+    /// stays theirs.
+    Chosen,
 }
+
+const GRAPHICS_WHY: &str = "The graphics set chosen in Settings (graphics::Preset: Performance, or Steam Deck, the default). Written at every Play where the key is absent or still holds the value the launcher last wrote, by the record beside the file (graphics::RECORD_FILE); a value the player set in PenguinScreen2 stays theirs (session::prepare_penguinscreen2).";
 
 /// PenguinScreen2's settings file, `<datapath>/PenguinScreen2/inis/PenguinScreen2.ini`.
 pub const PS2_SETTINGS: &str = "PenguinScreen2.ini";
@@ -65,6 +72,16 @@ pub const PS2_KEYS: &[Ps2Key] = &[
     ps2(PS2_SETTINGS, "MemoryCards", "Slot1_Filename", Owner::Seeded, "As Slot1_Enable: only for a slot no card was in."),
     ps2(PS2_SETTINGS, "MemoryCards", "Slot2_Enable", Owner::Seeded, "As Slot1_Enable, for slot 2."),
     ps2(PS2_SETTINGS, "MemoryCards", "Slot2_Filename", Owner::Seeded, "As Slot1_Enable, for slot 2."),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "Renderer", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "AspectRatio", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "deinterlace_mode", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "linear_present_mode", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "pcrtc_antiblur", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "filter", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "accurate_blending_unit", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "hw_mipmap", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "upscale_multiplier", Owner::Chosen, GRAPHICS_WHY),
+    ps2(PS2_SETTINGS, "EmuCore/GS", "MaxAnisotropy", Owner::Chosen, GRAPHICS_WHY),
     ps2(PS2_GAME_SETTINGS, "EmuCore", "EnableCheats", Owner::Seeded,
         "A version's installed pnach set runs only with cheats on. Written only where absent, so a player who turned cheats off for the version keeps it off (version_files::cheats_settings)."),
     ps2(PS2_GAME_SETTINGS, "Cheats", "Enable", Owner::Seeded,
@@ -99,9 +116,16 @@ mod ps2_keys_tests {
             declared(PS2_SETTINGS, &crate::version_files::card_slot_settings(slot, "card.ps2"));
         }
         declared(PS2_GAME_SETTINGS, &crate::version_files::cheats_settings());
+        for preset in [crate::graphics::Preset::Performance, crate::graphics::Preset::SteamDeck] {
+            let empty = crate::ini::IniDocument::parse("");
+            declared(PS2_SETTINGS, &crate::graphics::plan(&empty, &Default::default(), preset).overlay);
+        }
+        for key in crate::graphics::KEYS {
+            assert!(ps2_find(PS2_SETTINGS, crate::graphics::SECTION, key).is_some(), "graphics key {key} is not declared");
+        }
         assert!(ps2_find(PS2_GAME_SETTINGS, "Cheats", "Enable").is_some());
         // Negative control: a key nobody writes is not declared.
-        assert!(ps2_find(PS2_SETTINGS, "EmuCore/GS", "upscale_multiplier").is_none());
+        assert!(ps2_find(PS2_SETTINGS, "EmuCore/GS", "CASMode").is_none());
         assert!(ps2_find(PS2_GAME_SETTINGS, "Patches", "Enable").is_none());
         for k in PS2_KEYS {
             assert!(!k.why.trim().is_empty(), "{} [{}] {} has no reason", k.file, k.section, k.key);

@@ -146,6 +146,28 @@ pub(crate) fn process_alive(pid: u32) -> bool {
     read == 0 || code == 259
 }
 
+/// When process `pid` was created, in milliseconds since 1970 (`GetProcessTimes`, query-only
+/// rights), or `None` when it cannot be asked.
+pub(crate) fn process_created_unix_ms(pid: u32) -> Option<i64> {
+    // SAFETY: query-only access, no inheritance; the handle is owned below.
+    #[allow(unsafe_code)]
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    let handle = Handle(raw);
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: owned live handle and four writable local FILETIME records.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+    Some(super::filetime_to_unix_ms(ticks))
+}
+
 fn normalized(path: &Path) -> String {
     path.to_string_lossy().replace('/',"\\").trim_start_matches("\\\\?\\").to_lowercase()
 }

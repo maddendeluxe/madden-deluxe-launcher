@@ -1,7 +1,31 @@
 # Release notes
 
-## Unreleased
+## 1.0.1: texture updates, graphics, and the texture pack folder
 
+- **Textures install and update in the background.** With a texture downloader that can run without its window, the
+  launcher runs it in the background. The Play page shows its progress with Stop beside it, and Play waits until it has
+  finished; press Stop to play straight away. Try again carries on from the files it already has. With an older texture
+  downloader, the buttons open its window as before.
+- **The first texture install asks first.** When the version you play has no texture pack, the Play page says so with
+  its size (about 3 GB), and installs it only when you press Install textures. Not now plays without textures and asks
+  again the next time the launcher opens.
+- **Texture updates: by themselves, or Ask me first.** Updates, and moving a pack to the version you play, run by
+  themselves unless you choose Ask me first, in Settings or in setup's Updates step. With Ask me first, the Play page
+  offers the update with a button.
+- **Texture updates.** When the Madden Deluxe team updates the textures, the Play page and Settings say an update is
+  available, and the texture downloader's Sync downloads only the files that changed. The launcher checks at most every
+  30 minutes, and never while you play.
+- **Textures for a new Deluxe version.** When the version you play has no texture pack but another version has one,
+  Move textures here gives that pack to the version you play, and the texture downloader updates it, downloading only
+  what changed instead of the whole pack. The other version then plays without textures until you move them back. When
+  the team says a version needs newer textures than yours, Play asks you to update them first.
+- Both need a texture downloader whose Sync works without a GitHub token. With an older one the launcher says so and
+  changes nothing.
+- **Graphics: Performance or Steam Deck.** Settings has a Graphics choice. Performance is the Madden Deluxe team's
+  settings for a strong PC, at four times the resolution. Steam Deck uses twice the resolution and is the launcher's
+  choice until you pick one; its values are a first guess until the team's own Steam Deck settings arrive. The
+  launcher writes them for its own copy of PenguinScreen2 at every Play. A setting you change in PenguinScreen2 itself
+  stays as you set it.
 - **Choose where the texture pack goes.** Settings shows the folder the texture pack goes in, beside the Texture
   downloader button, and where that folder comes from. Change folder picks another one: the texture downloader then
   installs there and Play loads the pack from there. When it is not your PenguinScreen2's own textures folder,
@@ -21,13 +45,19 @@
   PCSX2 uses, the launcher says so under the folder in Settings and on the Mods page: PenguinScreen2 does not load
   that copy, the texture downloader installs PenguinScreen2's pack beside it, and that copy stays if you also use the
   folder with PCSX2. Before, it was called an older downloader's copy that could be deleted.
-
 - **A folder change moves only the launcher's texture pack.** When you change the folder the pack goes in, or your
   PenguinScreen2 folder, the next Play moves the Deluxe pack, its mods and the folders the launcher set aside, and
   nothing else. Before, it moved the game's whole textures folder, so a folder shared with PCSX2 lost PCSX2's own
   pack, and loose textures of your own went along too. A folder that holds no pack of the launcher's has nothing to
   move, so the new folder is used at once. The pack goes in beside loose textures the new folder already holds, and
   still never beside another named pack. 1.0.0 had the old behaviour when "Your PenguinScreen2 folder" was changed.
+- **A texture pack lock left behind on Windows no longer blocks.** The launcher and the texture downloader mark the
+  pack while one of them changes it. When that program was stopped, crashed or lost power on Windows, the mark could
+  keep the pack locked until its file was deleted by hand. The launcher now records when it took the mark and knows
+  one whose program has gone; the texture downloader's matching fix comes with its next release.
+- **The reason an action did nothing stays on the page.** When Play or a folder button is refused, for example because
+  PenguinScreen2 is already running, the window now keeps the reason on the page. In 1.0.0 the page cleared it at once,
+  so the button seemed to do nothing.
 
 ## 1.0.0: first release
 
