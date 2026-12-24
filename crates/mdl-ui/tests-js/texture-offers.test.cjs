@@ -1,4 +1,4 @@
-// Texture-release design (decided 2026-12-21), the page's part: after the page is
+// Texture updates and moves, the page's part: after the page is
 // drawn it asks m09_texture_check quietly; an update or a too-old pack is said on
 // the Play page with Update textures, a failed check is said only in Settings and
 // never as an error; when the playing version has no pack and another version

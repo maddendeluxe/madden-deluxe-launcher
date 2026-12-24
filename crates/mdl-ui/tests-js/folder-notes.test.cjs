@@ -1,7 +1,7 @@
-// The texture downloader's sentence names the textures folder it was opened on.
-// Seen on the Steam Machine (1.0.1 test build): after Change folder it still named
-// the old folder, also after leaving the page and coming back. The window clears it
-// with the two folder notes: on leaving the page and on every folder change.
+// The texture downloader's sentence names the textures folder it was opened on, so
+// after Change folder it must not still name the old folder, also after leaving the
+// page and coming back. The window clears it with the two folder notes: on leaving
+// the page and on every folder change.
 // Run with `node --test crates/mdl-ui/tests-js/*.cjs`.
 "use strict";
 const test = require("node:test");

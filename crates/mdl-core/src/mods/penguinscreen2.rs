@@ -75,7 +75,7 @@ pub const MODS_SCHEMA: &str = "mdl.ps2.pack-mods.v1";
 pub const LOCK_HOLDER: &str = "madden-deluxe-launcher";
 
 /// The one lock the texture downloader and the launcher share for a pack:
-/// `replacements/.<base>.lock`, holding `{"holder": <name>, "pid": <pid>}`,
+/// `replacements/.<base>.lock`, holding `{"holder": <name>, "pid": <pid>, "started": <RFC 3339>}`,
 /// taken with create-new and deleted when done. Whoever holds it is the only
 /// one placing or removing files in that pack folder.
 pub fn pack_lock_path(replacements: &Path, base: &str) -> PathBuf {
@@ -895,12 +895,13 @@ fn still_placed(path: &Path, placed: &Placed) -> bool {
     }
 }
 
-/// Who holds a pack lock: `(holder, pid)`, `None` for a file that is not a
-/// lock the launcher can read.
-fn lock_holder(lock: &Path) -> Option<(String, u32)> {
+/// Who holds a pack lock: `(holder, pid, started)`, `None` for a file that is not a
+/// lock the launcher can read. `started` is the time the holder wrote (either program's).
+fn lock_holder(lock: &Path) -> Option<(String, u32, Option<String>)> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(lock).ok()?).ok()?;
     let pid = u32::try_from(v.get("pid")?.as_u64()?).ok()?;
-    Some((v.get("holder").and_then(|h| h.as_str()).unwrap_or("another program").to_string(), pid))
+    let started = v.get("started").and_then(|s| s.as_str()).map(str::to_string);
+    Some((v.get("holder").and_then(|h| h.as_str()).unwrap_or("another program").to_string(), pid, started))
 }
 
 /// Who holds a pack's lock and is still running (or a lock file the launcher
@@ -911,8 +912,8 @@ pub(crate) fn live_lock_holder(pack: &Path) -> Option<String> {
     let lock = pack_lock_path(&replacements, &pack_base_of(pack));
     std::fs::symlink_metadata(&lock).ok()?;
     match lock_holder(&lock) {
-        Some((_, pid)) if !pid_alive(pid) => None,
-        Some((h, pid)) => Some(format!("{h} (process {pid})")),
+        Some((_, pid, started)) if !holder_running(pid, started.as_deref()) => None,
+        Some((h, pid, _)) => Some(format!("{h} (process {pid})")),
         None => Some("The texture downloader".into()),
     }
 }
@@ -926,10 +927,10 @@ fn refuse_while_locked(pack: &Path) -> Result<()> {
         return Ok(());
     }
     match lock_holder(&lock) {
-        Some((_, pid)) if !pid_alive(pid) => Ok(()),
+        Some((_, pid, started)) if !holder_running(pid, started.as_deref()) => Ok(()),
         holder => Err(refused(format!(
             "{} holds the texture pack's lock ({}), so the launcher changes no mod file now. Start the game again when it has finished; nothing was changed.",
-            holder.map(|(h, pid)| format!("{h} (process {pid})")).unwrap_or_else(|| "The texture downloader".into()),
+            holder.map(|(h, pid, _)| format!("{h} (process {pid})")).unwrap_or_else(|| "The texture downloader".into()),
             lock.display()
         ))),
     }
@@ -1198,10 +1199,11 @@ impl Drop for LauncherLock {
     }
 }
 
-/// Whether the process named in a lock still runs (Linux and Windows ask the
-/// system; elsewhere it counts as running, so the lock stays).
-fn pid_alive(pid: u32) -> bool {
-    crate::platform::process_alive(pid)
+/// Whether the process named in a lock still runs and wrote it (Linux and Windows ask the
+/// system; Windows also refuses a reused number by the lock's time; elsewhere it counts as
+/// running, so the lock stays).
+fn holder_running(pid: u32, started: Option<&str>) -> bool {
+    crate::platform::lock_holder_running(pid, started)
 }
 
 pub(crate) fn take_pack_lock(pack: &Path) -> Result<LauncherLock> {
@@ -1211,17 +1213,17 @@ pub(crate) fn take_pack_lock(pack: &Path) -> Result<LauncherLock> {
     for _ in 0..2 {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                let body = serde_json::json!({"holder": LOCK_HOLDER, "pid": std::process::id()});
+                let body = serde_json::json!({"holder": LOCK_HOLDER, "pid": std::process::id(), "started": crate::utc_now_iso()});
                 f.write_all(body.to_string().as_bytes()).map_err(|e| io(&path, e))?;
                 return Ok(LauncherLock(path));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match lock_holder(&path) {
                 // A lock whose process is gone may be taken over.
-                Some((_, pid)) if !pid_alive(pid) => std::fs::remove_file(&path).map_err(|e| io(&path, e))?,
+                Some((_, pid, started)) if !holder_running(pid, started.as_deref()) => std::fs::remove_file(&path).map_err(|e| io(&path, e))?,
                 holder => {
                     return Err(refused(format!(
                         "{} holds the texture pack's lock ({}), so the launcher changes no mod file now; nothing was changed.",
-                        holder.map(|(h, pid)| format!("{h} (process {pid})")).unwrap_or_else(|| "Another program".into()),
+                        holder.map(|(h, pid, _)| format!("{h} (process {pid})")).unwrap_or_else(|| "Another program".into()),
                         path.display()
                     )))
                 }
@@ -2036,6 +2038,14 @@ mod tests {
         std::fs::write(&lock, serde_json::json!({"holder": "the texture downloader", "pid": std::process::id()}).to_string()).unwrap();
         assert!(live_lock_holder(&pack).is_some(), "a running holder holds it");
         assert!(take_pack_lock(&pack).is_err(), "a running holder's lock is not taken");
+        // The launcher's own lock names its time, which the downloader reads too.
+        std::fs::remove_file(&lock).unwrap();
+        let held = take_pack_lock(&pack).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(body["holder"], LOCK_HOLDER);
+        assert_eq!(body["pid"], std::process::id());
+        assert!(crate::platform::rfc3339_unix_ms(body["started"].as_str().unwrap()).is_some(), "{body}");
+        drop(held);
     }
 }
 

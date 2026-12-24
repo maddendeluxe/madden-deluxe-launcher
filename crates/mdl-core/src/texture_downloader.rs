@@ -756,8 +756,14 @@ pub(crate) fn takes_request_at(program: &Path, wait: std::time::Duration, env: &
 /// What the downloader's `--help` prints when its Sync runs without a GitHub
 /// token (the texture downloader's `SYNC_NEEDS_NO_TOKEN`). Only such a
 /// downloader is sent to Sync for a player who may have no token: an older one's
-/// window refuses Sync without one (texture-release design D4).
+/// window refuses Sync without one.
 pub const SYNC_TOKENLESS_MARK: &str = "Sync needs no GitHub token";
+
+/// What the downloader's `--help` prints when it runs with no window for a
+/// launcher (`--headless install|sync`, progress as JSON lines) and updates
+/// itself as a step of that run. Only such a downloader is run in the
+/// background (texture_jobs.rs); the launcher then never fetches or replaces it.
+pub const HEADLESS_MARK: &str = "--headless install|sync";
 
 /// What the installed downloader can do, from one `--help`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -766,6 +772,8 @@ pub struct Abilities {
     pub takes_request: bool,
     /// It reads the request and its Sync needs no GitHub token ([`SYNC_TOKENLESS_MARK`]).
     pub syncs_without_token: bool,
+    /// It reads the request, runs with no window and updates itself ([`HEADLESS_MARK`]).
+    pub headless: bool,
 }
 
 /// [`Abilities`] of the installed downloader, asked like [`takes_request`].
@@ -780,7 +788,8 @@ pub(crate) fn abilities_at(program: &Path, wait: std::time::Duration, env: &[(&s
         Some(text) => {
             let takes_request = text.contains(TAKES_REQUEST_MARK);
             let tokenless = text.contains(SYNC_TOKENLESS_MARK) || crate::mods::penguinscreen2::seeded("dl-tokenless-any");
-            Abilities { takes_request, syncs_without_token: takes_request && tokenless }
+            let headless = text.contains(HEADLESS_MARK) || crate::mods::penguinscreen2::seeded("dl-headless-any");
+            Abilities { takes_request, syncs_without_token: takes_request && tokenless, headless: takes_request && headless }
         }
         None => Abilities::default(),
     }
@@ -802,14 +811,22 @@ fn help_answer_at(program: &Path, wait: std::time::Duration, env: &[(&str, &str)
     if !crate::mods::penguinscreen2::seeded("dl-ask-with-display") {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     }
-    let Ok(mut child) = cmd
-        .current_dir(program.parent().unwrap_or(Path::new(".")))
+    cmd.current_dir(program.parent().unwrap_or(Path::new(".")))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return None;
+        .stderr(std::process::Stdio::null());
+    // A program written a moment ago can still be held open for writing by a process another
+    // thread is starting ("text file busy", ETXTBSY on Linux): asked again a few times.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
     };
     // Read on a thread that hands the text over a channel: a helper the
     // program left behind (an AppImage's mount) can hold the pipe open after
@@ -1116,7 +1133,7 @@ mod tests {
         assert!(!takes_request_at(&dir.path().join("missing"), wait, &[]));
     }
 
-    /// Texture-release design D4: Sync is offered only through a downloader whose
+    /// Sync is offered only through a downloader whose
     /// `--help` says its Sync needs no GitHub token (the texture downloader's
     /// text), and only when it also reads the request. Seed `dl-tokenless-any`
     /// (the mark not required) must turn this RED.
@@ -1130,13 +1147,75 @@ mod tests {
             "new",
             "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
         );
-        assert_eq!(abilities_at(&new, wait, &[]), Abilities { takes_request: true, syncs_without_token: true });
+        assert_eq!(abilities_at(&new, wait, &[]), Abilities { takes_request: true, syncs_without_token: true, headless: false });
         let fork = script(dir.path(), "fork", "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; exit 0");
-        assert_eq!(abilities_at(&fork, wait, &[]), Abilities { takes_request: true, syncs_without_token: false });
+        assert_eq!(abilities_at(&fork, wait, &[]), Abilities { takes_request: true, syncs_without_token: false, headless: false });
         let odd = script(dir.path(), "odd", "echo 'Sync needs no GitHub token'; exit 0");
         assert_eq!(abilities_at(&odd, wait, &[]), Abilities::default(), "the mark alone, without the request, is not enough");
         let failing = script(dir.path(), "failing", "echo '--target penguinscreen2 Sync needs no GitHub token'; exit 1");
         assert_eq!(abilities_at(&failing, wait, &[]), Abilities::default());
+    }
+
+    /// Background texture jobs: only a downloader whose `--help` says it runs
+    /// headless (and reads the request) is run in the background; it updates
+    /// itself, so the launcher stops fetching it. Seed `dl-headless-any` (the
+    /// mark not required) must turn this RED.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_downloader_that_says_so_runs_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let headless = script(
+            dir.path(),
+            "headless",
+            "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]] [--headless install|sync]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
+        );
+        assert_eq!(abilities_at(&headless, wait, &[]), Abilities { takes_request: true, syncs_without_token: true, headless: true });
+        let windowed = script(dir.path(), "windowed", "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; echo 'Sync needs no GitHub token'; exit 0");
+        assert!(!abilities_at(&windowed, wait, &[]).headless);
+        let alone = script(dir.path(), "alone", "echo '--headless install|sync'; exit 0");
+        assert!(!abilities_at(&alone, wait, &[]).headless, "the mark alone, without the request, is not enough");
+    }
+
+    /// The installed downloader is asked only while its program is the one its record names.
+    #[cfg(unix)]
+    #[test]
+    fn abilities_asks_only_a_program_whose_sha256_matches_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = script(
+            dir.path(),
+            "dl",
+            "echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG [--pack-base NAME]] [--headless install|sync]'; echo 'Sync needs no GitHub token (one is optional).'; exit 0",
+        );
+        let mut installed = Installed {
+            tag: "v2.0.8-test".into(),
+            program: p.clone(),
+            archive_sha256: "0".repeat(64),
+            program_sha256: sha256_file(&p).unwrap(),
+            tree_sha256: None,
+        };
+        assert_eq!(abilities(&installed).unwrap(), Abilities { takes_request: true, syncs_without_token: true, headless: true });
+        installed.program_sha256 = "0".repeat(64);
+        assert!(abilities(&installed).is_err(), "a program that is not the recorded one is not asked");
+    }
+
+    /// `--help` is read to its end when short, and no further than 64 KiB (plus one read) when a
+    /// program prints without end.
+    #[cfg(unix)]
+    #[test]
+    fn help_is_read_whole_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = std::time::Duration::from_secs(10);
+        let padded = script(
+            dir.path(),
+            "padded",
+            "head -c 2048 /dev/zero | tr '\\0' x; echo; echo 'Usage: x [--target penguinscreen2 --textures-dir DIR --ref TAG]'; exit 0",
+        );
+        assert!(abilities_at(&padded, wait, &[]).takes_request, "the usage after 2 KiB of other text is read");
+        let flood = script(dir.path(), "flood", "head -c 1000000 /dev/zero | tr '\\0' x; exit 0");
+        let text = help_answer_at(&flood, wait, &[]).expect("it exited 0");
+        assert!(text.len() > 64 * 1024, "read up to the cap: {}", text.len());
+        assert!(text.len() <= 64 * 1024 + 4096, "and no further: {}", text.len());
     }
 
     /// The request names the launcher's folder, the newest textures and the

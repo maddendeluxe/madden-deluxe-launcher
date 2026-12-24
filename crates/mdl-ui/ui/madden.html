@@ -31,6 +31,8 @@
       <p id="play-textures-carry" class="note"></p>
       <div class="row"><button id="texture-update" type="button" hidden>Update textures</button><button id="texture-carry" type="button" hidden>Move textures here</button></div>
       <p id="texture-action-note" class="note" role="status"></p>
+      <p id="texture-job" class="note" role="status"></p>
+      <div class="row"><button id="texture-job-go" class="primary" type="button" hidden>Install textures</button><button id="texture-job-later" type="button" hidden>Not now</button><button id="texture-job-stop" type="button" hidden>Stop</button><button id="texture-job-retry" type="button" hidden>Try again</button></div>
     </section>
     <section id="settings" class="panel" hidden>
       <h2>Your PenguinScreen2 folder</h2>
@@ -48,6 +50,9 @@
       <p id="pack-folder-note" class="note" role="status"></p>
       <div class="row"><button id="downloader" class="primary" type="button">Texture downloader</button><span id="downloader-note" class="note" role="status"></span></div>
       <p id="texture-status" class="note" role="status"></p>
+      <div class="row"><span>Texture updates</span><span id="texture-updates-now" class="muted"></span></div>
+      <p class="muted">With a texture downloader that runs in the background, the launcher can update the textures by itself, or ask you first. A first install (about 3 GB) is always asked.</p>
+      <div class="row"><button id="texture-updates-auto" type="button">Update them by themselves</button><button id="texture-updates-ask" type="button">Ask me first</button></div>
       <h2>Graphics</h2>
       <p class="muted">The launcher sets PenguinScreen2's graphics for the game at every Play. Choose Performance on a strong PC, or Steam Deck on a handheld or a lighter PC. A setting you change in PenguinScreen2 itself stays as you set it.</p>
       <div class="row"><span>Graphics</span><span id="graphics-now" class="muted"></span></div>

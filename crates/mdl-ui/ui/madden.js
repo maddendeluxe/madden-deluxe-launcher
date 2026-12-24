@@ -131,6 +131,15 @@ function setupScreen(s) {
       const auto = el("button", { type: "button" }, "Install them by themselves");
       auto.addEventListener("click", () => run("m09_updates", { automatic: true }, auto));
       box.append(el("div", { class: "row" }, ask, auto));
+      // The Deluxe textures' updates: saved at once; the launcher question above moves setup on.
+      const texNow = el("span", { class: "muted" }, s.texture_updates_automatic === false ? "Ask me first" : "Update them by themselves");
+      const texChoose = (automatic, b) => run("m09_texture_updates", { automatic }, b).then((r) => { if (r !== null) texNow.textContent = r ? "Update them by themselves" : "Ask me first"; });
+      const texAuto = el("button", { type: "button" }, "Update them by themselves");
+      texAuto.addEventListener("click", () => texChoose(true, texAuto));
+      const texAsk = el("button", { type: "button" }, "Ask me first");
+      texAsk.addEventListener("click", () => texChoose(false, texAsk));
+      box.append(p("And the Deluxe textures: should their updates install by themselves, or ask first? A first install (about 3 GB) is always asked."),
+        el("div", { class: "row" }, el("span", {}, "Texture updates: "), texNow), el("div", { class: "row" }, texAuto, texAsk));
       break;
     }
     case "preparation": {
@@ -197,12 +206,15 @@ function draw() {
   $("own-ps2-usual").hidden = !s.own_ps2_chosen;
   $("own-ps2-move").textContent = s.pack_waiting_note || "";
   $("play-textures-note").textContent = s.pack_waiting_note || "";
-  // Texture-release design D1/D5: another version's textures, offered here.
-  $("play-textures-carry").textContent = s.texture_carry_note || "";
-  $("texture-carry").hidden = !s.texture_carry_from;
+  // Another version's textures, offered here.
+  // With a downloader that runs in the background the launcher moves the
+  // textures by itself (textureAuto), so the offer and its button are not shown.
+  $("play-textures-carry").textContent = textureJob.background ? "" : (s.texture_carry_note || "");
+  $("texture-carry").hidden = !s.texture_carry_from || textureJob.background;
   // The pack's folder beside the downloader: where it comes from, and a
   // sentence when PenguinScreen2 opened on its own does not look there.
   $("pack-folder-path").textContent = (s.pack_folder || "not known") + " (" + s.pack_folder_from + ")";
+  $("texture-updates-now").textContent = s.texture_updates_automatic === false ? "Ask me first" : "Update them by themselves";
   $("graphics-now").textContent = (s.graphics === "performance" ? "Performance" : "Steam Deck") + (s.graphics_chosen ? " (chosen by you)" : " (the launcher's choice until you pick one)");
   $("graphics-about").textContent = s.graphics_about || "";
   $("graphics-kept").textContent = s.graphics_kept || "";
@@ -373,15 +385,72 @@ $("roster-card").addEventListener("click", async () => {
 });
 async function refresh() { await run("m09_state", {}, null, true); textureCheck(); }
 
-// Texture-release design D2-D4: whether the textures need or have an update. The
+// Whether the textures need or have an update. The
 // launcher asks GitHub at most every 30 minutes; a failed check is said quietly
 // in Settings and never shown as an error.
 async function textureCheck() {
   let v;
   try { v = await invoke("m09_texture_check", {}); } catch (_) { return; }
   const say = v.below_minimum || v.update || "";
-  $("play-textures-update").textContent = say;
+  $("play-textures-update").textContent = textureJob.background ? "" : say;
   $("texture-status").textContent = say || v.note || "";
-  $("texture-update").hidden = !say;
+  $("texture-update").hidden = !say || textureJob.background;
+  textureAuto(false);
 }
+
+// Texture jobs in the background (m09_texture_auto): when the installed
+// texture downloader runs with no window, the launcher installs, moves and
+// updates the playing version's textures by itself while nothing plays, and
+// shows how far it is here, with Stop; Update textures and Move textures here
+// are then not shown. A failed job is said here, with Try again.
+let textureJob = { background: false };
+let jobRound = 0;
+// "Not now" on the first-install offer: not asked again until the launcher opens again.
+let textureLater = false;
+const OFFER_BUTTON = { install: "Install textures", update: "Update textures", move: "Move textures here" };
+function drawJob(j) {
+  textureJob = j || { background: false };
+  const offered = Boolean(textureJob.offer) && !textureJob.running && !(textureJob.offer_kind === "install" && textureLater);
+  $("texture-job").textContent = offered ? textureJob.offer : (textureJob.sentence || "");
+  $("texture-job-go").hidden = !offered;
+  if (offered) $("texture-job-go").textContent = OFFER_BUTTON[textureJob.offer_kind] || "Start";
+  $("texture-job-later").hidden = !(offered && textureJob.offer_kind === "install");
+  $("texture-job-stop").hidden = !textureJob.running;
+  $("texture-job-retry").hidden = !textureJob.retry || offered;
+  if (textureJob.background) {
+    $("texture-update").hidden = true; $("texture-carry").hidden = true;
+    $("play-textures-update").textContent = ""; $("play-textures-carry").textContent = "";
+  }
+  const round = ++jobRound;
+  if (textureJob.running) setTimeout(() => { if (round === jobRound) pollJob(); }, 1500);
+}
+async function pollJob() {
+  let j;
+  try { j = await invoke("m09_texture_job", {}); } catch (_) { return; }
+  const was = textureJob.running; drawJob(j);
+  // A job that just ended changed the pack: draw the page and check again.
+  if (was && !j.running) refresh();
+}
+async function textureAuto(force) {
+  let j;
+  try { j = await invoke("m09_texture_auto", { force: !!force }); } catch (e) { if (force) showError(e); return; }
+  drawJob(j);
+}
+$("texture-job-stop").addEventListener("click", async () => {
+  const b = $("texture-job-stop");
+  const j = await run("m09_texture_job_stop", {}, b); if (j) drawJob(j);
+});
+$("texture-job-retry").addEventListener("click", () => textureAuto(true));
+$("texture-job-go").addEventListener("click", () => textureAuto(true));
+$("texture-job-later").addEventListener("click", () => {
+  textureLater = true;
+  drawJob(textureJob);
+  $("texture-job").textContent = "You can play without textures. The launcher asks again the next time it opens.";
+});
+async function textureUpdatesChoose(automatic, b) {
+  const r = await run("m09_texture_updates", { automatic }, b);
+  if (r !== null) $("texture-updates-now").textContent = r ? "Update them by themselves" : "Ask me first";
+}
+$("texture-updates-auto").addEventListener("click", () => textureUpdatesChoose(true, $("texture-updates-auto")));
+$("texture-updates-ask").addEventListener("click", () => textureUpdatesChoose(false, $("texture-updates-ask")));
 refresh();

@@ -2,9 +2,19 @@
 
 ## 1.0.1: texture updates, graphics, and the texture pack folder
 
+- **Textures install and update in the background.** With a texture downloader that can run without its window, the
+  launcher runs it in the background. The Play page shows its progress with Stop beside it, and Play waits until it has
+  finished; press Stop to play straight away. Try again carries on from the files it already has. With an older texture
+  downloader, the buttons open its window as before.
+- **The first texture install asks first.** When the version you play has no texture pack, the Play page says so with
+  its size (about 3 GB), and installs it only when you press Install textures. Not now plays without textures and asks
+  again the next time the launcher opens.
+- **Texture updates: by themselves, or Ask me first.** Updates, and moving a pack to the version you play, run by
+  themselves unless you choose Ask me first, in Settings or in setup's Updates step. With Ask me first, the Play page
+  offers the update with a button.
 - **Texture updates.** When the Madden Deluxe team updates the textures, the Play page and Settings say an update is
-  available, and Update textures opens the texture downloader on Sync, which downloads only the files that changed. The
-  launcher checks at most every 30 minutes, and never while you play.
+  available, and the texture downloader's Sync downloads only the files that changed. The launcher checks at most every
+  30 minutes, and never while you play.
 - **Textures for a new Deluxe version.** When the version you play has no texture pack but another version has one,
   Move textures here gives that pack to the version you play, and the texture downloader updates it, downloading only
   what changed instead of the whole pack. The other version then plays without textures until you move them back. When
@@ -41,6 +51,10 @@
   pack, and loose textures of your own went along too. A folder that holds no pack of the launcher's has nothing to
   move, so the new folder is used at once. The pack goes in beside loose textures the new folder already holds, and
   still never beside another named pack. 1.0.0 had the old behaviour when "Your PenguinScreen2 folder" was changed.
+- **A texture pack lock left behind on Windows no longer blocks.** The launcher and the texture downloader mark the
+  pack while one of them changes it. When that program was stopped, crashed or lost power on Windows, the mark could
+  keep the pack locked until its file was deleted by hand. The launcher now records when it took the mark and knows
+  one whose program has gone; the texture downloader's matching fix comes with its next release.
 - **The reason an action did nothing stays on the page.** When Play or a folder button is refused, for example because
   PenguinScreen2 is already running, the window now keeps the reason on the page. In 1.0.0 the page cleared it at once,
   so the button seemed to do nothing.

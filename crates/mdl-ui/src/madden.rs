@@ -131,11 +131,13 @@ pub struct StateView {
     deluxe_kept: Vec<DeluxeKeptView>,
     downloader: Option<String>,
     cards_folder: String,
-    /// Texture-release design D1/D5: when the playing version has no texture
+    /// When the playing version has no texture
     /// pack and one other Deluxe version has, that pack's name, and a sentence
     /// offering to move it here ([`texture_carry`]).
     texture_carry_from: Option<String>,
     texture_carry_note: Option<String>,
+    /// Texture updates run by themselves (the player did not choose "Ask me first").
+    texture_updates_automatic: bool,
 }
 
 /// The Deluxe version that plays, and its disc: the disc in Settings when one
@@ -273,6 +275,7 @@ fn state(p: &Platform) -> Result<StateView, String> {
         cards_folder: first_run_ps2::managed_cards_dir(&managed).display().to_string(),
         texture_carry_from: carry.0,
         texture_carry_note: carry.1,
+        texture_updates_automatic: mdl_core::settings::automatic_texture_updates(&settings),
     })
 }
 
@@ -548,9 +551,9 @@ mod old_downloader_note_tests {
     }
 
     /// Before a later downloader's pack: install again. After (the old copy
-    /// still beside it, as the Steam Machine run of v2.0.7 over v2.0.6 left
-    /// it): name the old copy, never the pack, user-customs, the emulator's
-    /// or the player's own folders.
+    /// still beside the new pack, as a newer downloader installing over an older
+    /// one leaves it): name the old copy, never the pack, user-customs, the
+    /// emulator's or the player's own folders.
     #[test]
     fn after_a_reinstall_the_sentence_names_only_the_old_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -589,9 +592,9 @@ mod old_downloader_note_tests {
 
     /// A named pack of the player's own beside a PCSX2-layout copy is not the
     /// launcher's pack: before the launcher's pack is installed the sentence
-    /// says to install it, and it never names the player's pack (seen on the
-    /// Steam Machine, 1.0.1 test build: "The texture pack my-own-pack--v1 is
-    /// installed and is the one PenguinScreen2 loads").
+    /// says to install it, and it never names the player's pack (not "The
+    /// texture pack my-own-pack--v1 is installed and is the one PenguinScreen2
+    /// loads").
     #[test]
     fn a_named_pack_of_the_players_own_is_not_the_launchers() {
         let dir = tempfile::tempdir().unwrap();
@@ -939,6 +942,9 @@ pub(crate) fn held_as_game_session<T>(run: impl FnOnce() -> Result<T, String>) -
 /// The BIOS folder is not passed, so a folder PenguinScreen2 adopted since
 /// first run (its `~/PS2-BIOS` drop folder) is left as the emulator wrote it.
 pub fn play_blocking(p: &Platform) -> Result<String, String> {
+    if let Some(why) = texture_job_blocks_play(p) {
+        return Err(why);
+    }
     if let Some(why) = texture_below_minimum(p) {
         return Err(why);
     }
@@ -1218,7 +1224,7 @@ fn textures_serial_dir(p: &Platform) -> Result<PathBuf, String> {
     Ok(mdl_core::mods::penguinscreen2::textures_root_in_use(&emulator_data, PROFILE.game_id).join(PROFILE.game_id))
 }
 
-/// Texture-release design D1/D5: when the playing version has no texture pack
+/// When the playing version has no texture pack
 /// and exactly one other Deluxe version has one, that pack's name and the
 /// sentence offering to move it here. Reads folders only.
 fn texture_carry(
@@ -1253,7 +1259,7 @@ fn texture_carry(
 /// page and Settings. Every field is empty when there is nothing to say.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TextureCheckView {
-    /// The team's `main` moved on and changed texture files (design D3, D4).
+    /// The team's `main` moved on and changed texture files.
     update: Option<String>,
     /// The installed textures are older than the version's minimum (D2); Play
     /// refuses until they are updated.
@@ -1364,7 +1370,7 @@ pub async fn m09_texture_carry() -> Result<String, String> {
     blocking(|p| {
         use mdl_core::mods::penguinscreen2 as pack;
         use mdl_core::texture_downloader as td;
-        let _guard = crate::LaunchGuard::acquire()?;
+        let guard = crate::LaunchGuard::acquire()?;
         let settings = load_settings(p)?;
         let sum = open_flow(p)?.summary();
         let v = playing(p, &sum, &settings)?.0.ok_or("Build a Deluxe version first.")?;
@@ -1372,6 +1378,19 @@ pub async fn m09_texture_carry() -> Result<String, String> {
         let serial = textures_serial_dir(p)?;
         let from = mdl_core::texture_releases::carry_source(&serial, &base)
             .ok_or_else(|| format!("There is no other version's texture pack to move to Deluxe {v}; nothing was moved."))?;
+        // A downloader that runs in the background: move, then update in the background.
+        let data = p.paths.data_root().map_err(s)?;
+        if let Some(installed) = background_downloader(&data) {
+            if let Some(runtime) = settings.runtime_exe.clone().or(sum.emulator.clone()) {
+                mdl_core::runtime::ensure_emulator_idle(&runtime, mdl_core::game_profile::Emulator::PenguinScreen2).map_err(s)?;
+            }
+            mdl_core::texture_releases::carry_pack(&serial, &from, &base).map_err(s)?;
+            let textures = serial.parent().map(Path::to_path_buf).ok_or("The texture folder is not known.")?;
+            start_texture_job(guard, &data, &installed, mdl_core::texture_jobs::Kind::Sync, &v, &settings, &textures)
+                .map_err(|e| format!("The textures were moved to Deluxe {v}, but their update did not start ({e})."))?;
+            return Ok(format!("The textures were moved to Deluxe {v} and are being updated in the background."));
+        }
+        let _guard = guard;
         // The downloader first: only one whose Sync needs no GitHub token is sent to Sync.
         let asset = td::asset_name(PROFILE).ok_or_else(|| td::no_asset_sentence(PROFILE))?;
         let root = td::root(&p.paths.data_root().map_err(s)?);
@@ -1508,6 +1527,355 @@ pub async fn m09_texture_downloader() -> Result<String, String> {
         })
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Texture jobs in the background (texture_jobs.rs): a downloader whose --help
+// says it runs headless installs, moves and updates the playing version's
+// textures by itself while nothing is playing, and updates itself too, so the
+// launcher neither fetches nor replaces it. Older downloaders keep the window
+// and the Update textures / Move textures here buttons.
+// ---------------------------------------------------------------------------
+
+/// The texture job this launcher runs now: its downloader's process (once
+/// started) and the Stop flag. `None` when none runs.
+struct JobHandle {
+    pid: Option<u32>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+static TEXTURE_JOB: std::sync::Mutex<Option<JobHandle>> = std::sync::Mutex::new(None);
+/// The installed downloader's abilities, kept by its program's sha256 (one --help each).
+static DOWNLOADER_ABILITIES: std::sync::Mutex<Option<(String, mdl_core::texture_downloader::Abilities)>> = std::sync::Mutex::new(None);
+/// A failed job starts again by itself only after this long (Try again starts it at once).
+const TEXTURE_JOB_RETRY_AFTER: u64 = 30 * 60;
+/// Set when the player pressed Stop: nothing starts by itself again until Try again or the
+/// next start of the launcher.
+static TEXTURE_JOB_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn texture_job_running() -> bool {
+    TEXTURE_JOB.lock().map(|j| j.is_some()).unwrap_or(false)
+}
+
+/// What the Play page shows about texture jobs.
+#[derive(Serialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct TextureJobView {
+    /// The installed downloader runs in the background: the jobs replace
+    /// Update textures and Move textures here.
+    background: bool,
+    running: bool,
+    /// running, done, failed or stopped (the last job's), when there was one.
+    state: Option<String>,
+    sentence: Option<String>,
+    self_update: Option<String>,
+    /// A failed or stopped job can be started again (Try again).
+    retry: bool,
+    /// Nothing runs yet, and the player is asked first: the sentence, and what the button
+    /// starts ("install", "update" or "move"). A first install is always asked (about 3 GB);
+    /// an update or a move only when the player chose "Ask me first".
+    offer: Option<String>,
+    offer_kind: Option<String>,
+}
+
+fn texture_job_view(data: &Path, background: bool) -> TextureJobView {
+    use mdl_core::texture_jobs as tj;
+    let running = texture_job_running();
+    let Some(r) = tj::read(data, running) else { return TextureJobView { background, running, ..Default::default() } };
+    let state = serde_json::to_value(r.state).ok().and_then(|v| v.as_str().map(str::to_string));
+    TextureJobView {
+        background,
+        running,
+        retry: matches!(r.state, tj::State::Failed | tj::State::Stopped) && !running,
+        sentence: Some(r.sentence()),
+        self_update: r.self_update.clone(),
+        state,
+        offer: None,
+        offer_kind: None,
+    }
+}
+
+/// Whether `installed` runs headless (and so updates itself), from one --help kept by its sha256.
+fn runs_headless(installed: &mdl_core::texture_downloader::Installed) -> bool {
+    use mdl_core::texture_downloader as td;
+    let Ok(mut kept) = DOWNLOADER_ABILITIES.lock() else { return false };
+    match kept.as_ref() {
+        Some((sha, a)) if *sha == installed.program_sha256 => a.headless,
+        _ => match td::abilities(installed) {
+            Ok(a) => {
+                *kept = Some((installed.program_sha256.clone(), a));
+                a.headless
+            }
+            Err(_) => false,
+        },
+    }
+}
+/// Set once this launcher has fetched the downloader for the background jobs.
+static DOWNLOADER_FETCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The downloader for the background jobs. One that runs headless updates
+/// itself, so it is used as it is: never fetched or replaced. When none is
+/// installed (the launcher installs it the first time) or the installed one
+/// cannot update itself, the newest release is fetched and checked as the
+/// buttons do, once a session. `None` when no downloader that runs headless
+/// can be had.
+fn background_downloader(data: &Path) -> Option<mdl_core::texture_downloader::Installed> {
+    use mdl_core::texture_downloader as td;
+    let root = td::root(data);
+    if let Some(installed) = td::installed(&root).filter(|i| td::verify(i).is_ok()) {
+        if runs_headless(&installed) {
+            return Some(installed);
+        }
+    }
+    if DOWNLOADER_FETCHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let asset = td::asset_name(PROFILE)?;
+    let http = mdl_core::net::UreqHttp::new(&format!("Madden Deluxe Launcher/{}", mdl_core::build_version()));
+    let ready = td::ensure_latest(&http, &root, asset).ok()?;
+    runs_headless(&ready.installed).then_some(ready.installed)
+}
+
+/// Start a job for Deluxe `v` in a thread that holds `guard` (so Play and the
+/// other launcher actions wait) until the downloader exits.
+fn start_texture_job(
+    guard: crate::LaunchGuard,
+    data: &Path,
+    installed: &mdl_core::texture_downloader::Installed,
+    kind: mdl_core::texture_jobs::Kind,
+    v: &str,
+    settings: &mdl_core::settings::Settings,
+    textures: &Path,
+) -> Result<(), String> {
+    use mdl_core::texture_downloader as td;
+    use mdl_core::texture_jobs as tj;
+    let chain = match PROFILE.update_chain_url {
+        Some(url) => Some(mdl_core::update_chain::fetch(url).map_err(|e| {
+            format!("The Deluxe update list could not be read, so the texture release for Deluxe {v} is not known: {e}")
+        })?),
+        None => None,
+    };
+    let newest = chain.as_ref().map(|c| c.latest_version.clone()).unwrap_or_default();
+    let pinned = chain.as_ref().and_then(|c| c.min_textures_for(v));
+    let request = td::request_for(true, textures, Some(v), &newest, pinned.as_deref(), settings)
+        .ok_or_else(|| format!("Deluxe {v} has no texture release to name."))?;
+    let release = td::pack_ref_for(v, &newest, pinned.as_deref()).unwrap_or_default();
+    td::verify(installed).map_err(s)?;
+    let args = tj::job_args(kind, &request);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *TEXTURE_JOB.lock().map_err(s)? = Some(JobHandle { pid: None, stop: stop.clone() });
+    let record = tj::Record::new(kind, v, &release);
+    let _ = tj::write(data, &record);
+    let (data, program) = (data.to_path_buf(), installed.program.clone());
+    std::thread::spawn(move || {
+        let _guard = guard;
+        let _ended = tj::run(
+            &program,
+            &args,
+            &data,
+            record,
+            |pid| {
+                if let Ok(mut j) = TEXTURE_JOB.lock() {
+                    if let Some(h) = j.as_mut() {
+                        h.pid = Some(pid);
+                    }
+                }
+            },
+            || stop.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        // How it ended is in its record (texture-job.json). The next texture check asks GitHub again about the pack as it is now.
+        if let Ok(mut c) = TEXTURE_CHECK.lock() {
+            *c = None;
+        }
+        if let Ok(mut j) = TEXTURE_JOB.lock() {
+            *j = None;
+        }
+    });
+    Ok(())
+}
+
+/// After the page's texture check: start what the playing version's textures
+/// need, in the background, when the installed downloader runs headless and
+/// nothing plays. No pack and another version's pack: move it here, then
+/// update it. No pack at all: install. A pack the check found below its
+/// version's minimum or behind the newest textures: update it. A job that
+/// failed less than 30 minutes ago is not started again unless `force` (Try
+/// again, Update textures); `force` also updates a pack that looks current.
+#[tauri::command]
+pub async fn m09_texture_auto(force: bool) -> Result<TextureJobView, String> {
+    blocking(move |p| {
+        use mdl_core::mods::penguinscreen2 as pack;
+        use mdl_core::texture_jobs as tj;
+        let data = p.paths.data_root().map_err(s)?;
+        if texture_job_running() {
+            return Ok(texture_job_view(&data, true));
+        }
+        if force {
+            TEXTURE_JOB_STOPPED.store(false, std::sync::atomic::Ordering::SeqCst);
+        } else if TEXTURE_JOB_STOPPED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(texture_job_view(&data, true));
+        }
+        let Some(installed) = background_downloader(&data) else { return Ok(TextureJobView::default()) };
+        if crate::session_active() {
+            return Ok(texture_job_view(&data, true));
+        }
+        let settings = load_settings(p)?;
+        let sum = open_flow(p)?.summary();
+        let Some(v) = playing(p, &sum, &settings)?.0 else { return Ok(texture_job_view(&data, true)) };
+        let base = pack::pack_base_for(&settings, &v);
+        let serial = textures_serial_dir(p)?;
+        let textures = serial.parent().map(Path::to_path_buf).ok_or("The texture folder is not known.")?;
+        let has_pack = matches!(pack::find_pack_folder(&serial.join("replacements"), &base), Ok(Some(_)));
+        // Not again by itself soon after the last job for this version failed, or after an update
+        // of it finished (a check that still finds an update then waits for Try again, never a
+        // loop). A finished install does not hold back an update that comes after it.
+        if !force {
+            if let Some(r) = tj::read(&data, false) {
+                let recent = r.finished.is_some_and(|f| tj::now().saturating_sub(f) < TEXTURE_JOB_RETRY_AFTER);
+                let settled = r.state == tj::State::Failed || (r.state == tj::State::Done && r.kind == tj::Kind::Sync && has_pack);
+                if r.version == v && settled && recent {
+                    return Ok(texture_job_view(&data, true));
+                }
+            }
+        }
+        let carry_from = if has_pack { None } else { mdl_core::texture_releases::carry_source(&serial, &base) };
+        let wants_update = has_pack && {
+            let key = texture_check_subject(p).ok().flatten().map(|(_, _, _, k)| k);
+            let kept = TEXTURE_CHECK.lock().map_err(s)?;
+            kept.as_ref().is_some_and(|c| Some(&c.key) == key.as_ref() && (c.view.update.is_some() || c.view.below_minimum.is_some()))
+        };
+        if has_pack && !wants_update && !force {
+            return Ok(texture_job_view(&data, true));
+        }
+        let update_sentence = if has_pack {
+            let kept = TEXTURE_CHECK.lock().map_err(s)?;
+            kept.as_ref().and_then(|c| c.view.below_minimum.clone().or_else(|| c.view.update.clone()))
+        } else {
+            None
+        };
+        let automatic = mdl_core::settings::automatic_texture_updates(&settings);
+        if let Some((sentence, kind)) = texture_offer(force, automatic, has_pack, carry_from.as_deref(), &v, update_sentence.as_deref()) {
+            let mut view = texture_job_view(&data, true);
+            view.offer = Some(sentence);
+            view.offer_kind = Some(kind.to_string());
+            return Ok(view);
+        }
+        // Play and the other actions wait while the job runs; nothing starts while they run.
+        let Ok(guard) = crate::LaunchGuard::acquire() else { return Ok(texture_job_view(&data, true)) };
+        if let Some(from) = carry_from.as_deref() {
+            if let Some(runtime) = settings.runtime_exe.clone().or(sum.emulator.clone()) {
+                mdl_core::runtime::ensure_emulator_idle(&runtime, mdl_core::game_profile::Emulator::PenguinScreen2).map_err(s)?;
+            }
+            mdl_core::texture_releases::carry_pack(&serial, from, &base).map_err(s)?;
+        }
+        let kind = if has_pack || carry_from.is_some() { tj::Kind::Sync } else { tj::Kind::Install };
+        start_texture_job(guard, &data, &installed, kind, &v, &settings, &textures)?;
+        Ok(texture_job_view(&data, true))
+    })
+    .await
+}
+
+/// What the automatic path asks first instead of starting: `None` to start. A first install
+/// (no pack, none to move) always; an update or a move when texture updates do not run by
+/// themselves. `force` (the player pressed the button) never asks.
+fn texture_offer(force: bool, automatic: bool, has_pack: bool, carry_from: Option<&str>, v: &str, update: Option<&str>) -> Option<(String, &'static str)> {
+    if force {
+        return None;
+    }
+    if !has_pack && carry_from.is_none() {
+        return Some((format!("The Deluxe {v} textures are not installed yet (about 3 GB to download)."), "install"));
+    }
+    if automatic {
+        return None;
+    }
+    match carry_from {
+        Some(_) if !has_pack => Some((
+            format!("Deluxe {v} has no texture pack yet. Move the textures you have for your other Deluxe version here and update them?"),
+            "move",
+        )),
+        _ => update.map(|u| (u.to_string(), "update")),
+    }
+}
+
+#[cfg(test)]
+mod texture_offer_tests {
+    use super::texture_offer;
+
+    #[test]
+    fn a_first_install_is_always_asked_and_the_rest_only_when_the_player_asks_first() {
+        let kind = |o: Option<(String, &'static str)>| o.map(|(_, k)| k);
+        // No pack, none to move: asked, whatever the setting.
+        assert_eq!(kind(texture_offer(false, true, false, None, "0.7", None)), Some("install"));
+        assert_eq!(kind(texture_offer(false, false, false, None, "0.7", None)), Some("install"));
+        assert!(texture_offer(false, true, false, None, "0.7", None).unwrap().0.contains("about 3 GB"));
+        // By themselves: an update or a move starts.
+        assert_eq!(kind(texture_offer(false, true, true, None, "0.7", Some("An update is available."))), None);
+        assert_eq!(kind(texture_offer(false, true, false, Some("madden09deluxe-0-7"), "0.8", None)), None);
+        // Ask me first: offered.
+        assert_eq!(kind(texture_offer(false, false, true, None, "0.7", Some("An update is available."))), Some("update"));
+        assert_eq!(kind(texture_offer(false, false, false, Some("madden09deluxe-0-7"), "0.8", None)), Some("move"));
+        // The button (force) never asks.
+        assert_eq!(kind(texture_offer(true, false, false, None, "0.7", None)), None);
+        assert_eq!(kind(texture_offer(true, false, true, None, "0.7", Some("x"))), None);
+    }
+}
+
+/// Save the texture-update choice (Settings, and setup's Updates step).
+#[tauri::command]
+pub async fn m09_texture_updates(automatic: bool) -> Result<bool, String> {
+    blocking(move |p| {
+        mdl_core::settings::set_automatic_texture_updates(&settings_file(p)?, automatic).map_err(s)?;
+        Ok(automatic)
+    })
+    .await
+}
+
+/// The last texture job, for the page while one runs.
+#[tauri::command]
+pub async fn m09_texture_job() -> Result<TextureJobView, String> {
+    blocking(|p| {
+        let data = p.paths.data_root().map_err(s)?;
+        let background = DOWNLOADER_ABILITIES.lock().map(|a| a.as_ref().is_some_and(|(_, a)| a.headless)).unwrap_or(false);
+        Ok(texture_job_view(&data, background))
+    })
+    .await
+}
+
+/// Stop the running texture job (and any newer copy of the downloader it started).
+pub(crate) fn stop_texture_job() {
+    if let Ok(j) = TEXTURE_JOB.lock() {
+        if let Some(h) = j.as_ref() {
+            h.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(pid) = h.pid {
+                mdl_core::texture_jobs::stop(pid);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn m09_texture_job_stop() -> Result<TextureJobView, String> {
+    blocking(|p| {
+        TEXTURE_JOB_STOPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+        stop_texture_job();
+        let data = p.paths.data_root().map_err(s)?;
+        for _ in 0..50 {
+            if !texture_job_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(texture_job_view(&data, true))
+    })
+    .await
+}
+
+/// The sentence Play answers while a texture job runs.
+fn texture_job_blocks_play(p: &Platform) -> Option<String> {
+    if !texture_job_running() {
+        return None;
+    }
+    let data = p.paths.data_root().ok()?;
+    let now = texture_job_view(&data, true).sentence.unwrap_or_default();
+    Some(format!("Play waits while the textures are installed or updated: {now}. To play now, press Stop beside it."))
 }
 
 /// A file or folder dialog for the setup and settings pages.

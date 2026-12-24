@@ -46,7 +46,7 @@ pub struct ChainVersion {
     pub crc: Option<String>,
     /// The oldest texture release this version works with, as a commit on the
     /// texture repository's `main` (`"d30a1d5"`), when the team sets one. Any
-    /// newer commit counts as compatible (texture-release design D2). Once the
+    /// newer commit counts as compatible. Once the
     /// version is not the newest, it is also the release its textures are
     /// synced to ([`UpdateChain::min_textures_for`]).
     #[serde(default)]

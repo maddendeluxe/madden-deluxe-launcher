@@ -245,6 +245,10 @@ fn main() {
             madden::m09_texture_downloader,
             madden::m09_texture_check,
             madden::m09_texture_carry,
+            madden::m09_texture_auto,
+            madden::m09_texture_job,
+            madden::m09_texture_job_stop,
+            madden::m09_texture_updates,
             madden::m09_pick,
             madden::m09_open_folder,
             madden::m09_open_kept,
@@ -258,6 +262,13 @@ fn main() {
             madden::m09_use_deluxe,
             madden::m09_deluxe_update,
         ])
+        // A texture job running when the window closes is stopped with it; the
+        // next start begins it again (texture_jobs.rs).
+        .on_window_event(|_window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                madden::stop_texture_job();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("the launcher window could not start");
 }

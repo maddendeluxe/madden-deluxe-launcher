@@ -71,6 +71,7 @@ pub mod child_env;
 pub mod launcher_update;
 pub mod ps2_release;
 pub mod texture_downloader;
+pub mod texture_jobs;
 pub mod texture_releases;
 pub mod platform;
 pub mod player_ps2;
